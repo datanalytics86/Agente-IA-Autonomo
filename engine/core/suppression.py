@@ -395,14 +395,20 @@ _ORGANISMOS = (
 )
 
 
+_PREVIOS_AL_ENVIO = frozenset(
+    {"nuevo", "diagnosticado", "landing", "video", "pitch_listo", "revision"}
+)
+
+
 def retirar_organismo(session: Session, lead: Lead) -> bool:
-    """Saca al organismo de la cola. No crea supresión ni borra filas."""
+    """Saca al organismo de la cola antes del envío. No crea supresión ni borra filas."""
+    if lead.status not in _PREVIOS_AL_ENVIO:
+        return False
     if not es_organismo_publico(lead.contact_email, lead.website_url):
         return False
-    from core.states import TRANSITIONS, transition
+    from core.states import transition
 
-    if "perdido" in TRANSITIONS.get(lead.status, frozenset()):
-        transition(session, lead, "perdido", actor="sistema", reason="organismo público")
+    transition(session, lead, "perdido", actor="sistema", reason="organismo público")
     return True
 
 

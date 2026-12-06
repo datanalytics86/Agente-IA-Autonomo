@@ -90,6 +90,8 @@ class PitcherAgent:
             message = f"sin envío · {lead.business} en revisión"
             log_event("Pitcher", message, level="warn", session=ctx.session, lead_id=lead.id)
             return AgentResult(lead_id=lead.id, ok=True, events=[message], output={"sent": False})
+        if lead.status != "pitch_listo":
+            return AgentResult(lead_id=lead.id, ok=True, events=[], output={"skipped": True})
         if es_organismo_publico(lead.contact_email, lead.website_url):
             retirar_organismo(ctx.session, lead)
             note = f"organismo público · {lead.business}"
@@ -97,8 +99,6 @@ class PitcherAgent:
             return AgentResult(
                 lead_id=lead.id, ok=True, events=[note], output={"sent": False, "skipped": True}
             )
-        if lead.status != "pitch_listo":
-            return AgentResult(lead_id=lead.id, ok=True, events=[], output={"skipped": True})
 
         repo = MessageRepository(ctx.session)
         approved = [

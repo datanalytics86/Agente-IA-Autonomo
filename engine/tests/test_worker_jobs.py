@@ -269,6 +269,27 @@ def test_organismo_publico_en_cola_no_se_envia(session: Session) -> None:
     assert list(session.scalars(select(Suppression))) == []
 
 
+def test_organismo_enviado_sigue_enviado_y_el_mensaje_queda_blocked(session: Session) -> None:
+    SettingsRepository(session).put("sending_armed", True, updated_by="test")
+    lead = _lead(
+        session,
+        status="enviado",
+        business="Municipalidad Enviada",
+        contact_email="alcalde@enviada.gob.cl",
+        website_url="https://enviada.gob.cl",
+        place_id="place-envio-ya",
+    )
+    _queued(session, lead, scheduled_at=datetime(2026, 3, 3, 12, 0, tzinfo=UTC))
+    box = MemoryOutreach()
+    ctx = _ctx(session, datetime(2026, 3, 3, 10, 0, tzinfo=TZ), box)
+    assert job_outreach(ctx) == 0
+    assert box.sent == []
+    stored = LeadRepository(session).get(lead.id)
+    assert stored is not None
+    assert stored.status == "enviado"
+    assert MessageRepository(session).list(lead_id=lead.id)[0].status == "blocked"
+
+
 def test_el_sitio_mail_no_deja_fila_con_prefijo(session: Session) -> None:
     from core.suppression import record_opt_out
 
