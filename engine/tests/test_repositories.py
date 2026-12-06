@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
 import subprocess
 import sys
@@ -332,7 +333,7 @@ def test_sending_armed_migra_el_valor(monkeypatch: pytest.MonkeyPatch, tmp_path:
             )
         )
     engine.dispose()
-    alembic("upgrade", "head")
+    alembic("upgrade", "f4c8e1a09b33")
     engine = create_engine(url)
     with engine.connect() as conn:
         armed = conn.execute(
@@ -391,7 +392,7 @@ def test_sending_armed_no_choca_si_las_dos_claves_existen(
             )
         )
     engine.dispose()
-    alembic("upgrade", "head")
+    alembic("upgrade", "f4c8e1a09b33")
     engine = create_engine(url)
     with engine.connect() as conn:
         armed = conn.execute(
@@ -401,8 +402,29 @@ def test_sending_armed_no_choca_si_las_dos_claves_existen(
             text("SELECT count(*) FROM settings_kv WHERE key = 'kill_switch'")
         ).scalar_one()
     engine.dispose()
-    assert armed == "true"
+    assert armed == "false"
     assert vieja == 0
+
+    url, alembic = escenario("ambas-true.db")
+    alembic("upgrade", "d7e2a91c4b08")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO settings_kv (key, value, updated_by, updated_at) VALUES "
+                "('kill_switch', 'true', 'test', '2026-01-01 00:00:00'), "
+                "('sending_armed', 'true', 'seed', '2026-01-01 00:00:00')"
+            )
+        )
+    engine.dispose()
+    alembic("upgrade", "f4c8e1a09b33")
+    engine = create_engine(url)
+    with engine.connect() as conn:
+        armed = conn.execute(
+            text("SELECT value FROM settings_kv WHERE key = 'sending_armed'")
+        ).scalar_one()
+    engine.dispose()
+    assert armed == "true"
     engine = create_engine(url)
     with engine.begin() as conn:
         conn.execute(
@@ -422,7 +444,7 @@ def test_sending_armed_no_choca_si_las_dos_claves_existen(
             text("SELECT count(*) FROM settings_kv WHERE key = 'sending_armed'")
         ).scalar_one()
     engine.dispose()
-    assert restored == "true"
+    assert restored == "false"
     assert quedo == 0
 
     url, alembic = escenario("solo.db")
@@ -436,7 +458,7 @@ def test_sending_armed_no_choca_si_las_dos_claves_existen(
             )
         )
     engine.dispose()
-    alembic("upgrade", "head")
+    alembic("upgrade", "f4c8e1a09b33")
     engine = create_engine(url)
     with engine.connect() as conn:
         armed = conn.execute(
@@ -446,6 +468,131 @@ def test_sending_armed_no_choca_si_las_dos_claves_existen(
     engine.dispose()
     assert armed == "false"
     assert filas == 1
+
+
+def test_booleano_de_la_migracion_solo_acepta_true() -> None:
+    path = ENGINE / "migrations" / "versions" / "f4c8e1a09b33_rename_kill_switch.py"
+    spec = importlib.util.spec_from_file_location("migracion_f4c8", path)
+    assert spec is not None and spec.loader is not None
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    assert modulo._booleano(True) is True
+    for valor in ("true", '"true"', 1, None, "false", False):
+        assert modulo._booleano(valor) is False
+
+
+def test_sending_armed_solo_el_booleano_json_true(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    casos = (
+        ('"true"', "false"),
+        ("1", "false"),
+        ("null", "false"),
+        ("true", "true"),
+    )
+    for indice, (crudo, esperado) in enumerate(casos):
+        url = f"sqlite:///{(tmp_path / f'estricto-{indice}.db').as_posix()}"
+        monkeypatch.setenv("DATABASE_URL", url)
+        env = os.environ.copy()
+
+        def alembic(*args: str, env: dict[str, str] = env) -> None:
+            result = subprocess.run(
+                [sys.executable, "-m", "alembic", *args],
+                cwd=ENGINE,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert result.returncode == 0, result.stderr + result.stdout
+
+        alembic("upgrade", "d7e2a91c4b08")
+        engine = create_engine(url)
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO settings_kv (key, value, updated_by, updated_at) VALUES "
+                    "(:vieja, :crudo, 'test', '2026-01-01 00:00:00'), "
+                    "(:nueva, 'true', 'test', '2026-01-01 00:00:00')"
+                ),
+                {"vieja": "kill_switch", "nueva": "sending_armed", "crudo": crudo},
+            )
+        engine.dispose()
+        alembic("upgrade", "f4c8e1a09b33")
+        engine = create_engine(url)
+        with engine.connect() as conn:
+            armed = conn.execute(
+                text("SELECT value FROM settings_kv WHERE key = 'sending_armed'")
+            ).scalar_one()
+            vieja = conn.execute(
+                text("SELECT count(*) FROM settings_kv WHERE key = 'kill_switch'")
+            ).scalar_one()
+        engine.dispose()
+        assert armed == esperado
+        assert vieja == 0
+        alembic("downgrade", "d7e2a91c4b08")
+        engine = create_engine(url)
+        with engine.connect() as conn:
+            restored = conn.execute(
+                text("SELECT value FROM settings_kv WHERE key = 'kill_switch'")
+            ).scalar_one()
+            quedo = conn.execute(
+                text("SELECT count(*) FROM settings_kv WHERE key = 'sending_armed'")
+            ).scalar_one()
+        engine.dispose()
+        assert restored == esperado
+        assert quedo == 0
+
+
+def test_la_base_sellada_queda_detenida(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def escenario(nombre: str) -> tuple[str, object]:
+        url = f"sqlite:///{(tmp_path / nombre).as_posix()}"
+        monkeypatch.setenv("DATABASE_URL", url)
+        env = os.environ.copy()
+
+        def alembic(*args: str) -> None:
+            result = subprocess.run(
+                [sys.executable, "-m", "alembic", *args],
+                cwd=ENGINE,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert result.returncode == 0, result.stderr + result.stdout
+
+        return url, alembic
+
+    url, alembic = escenario("sellada.db")
+    alembic("upgrade", "f4c8e1a09b33")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO settings_kv (key, value, updated_by, updated_at) "
+                "VALUES ('sending_armed', 'true', 'test', '2026-01-01 00:00:00')"
+            )
+        )
+    engine.dispose()
+    alembic("upgrade", "head")
+    engine = create_engine(url)
+    with engine.connect() as conn:
+        armed = conn.execute(
+            text("SELECT value FROM settings_kv WHERE key = 'sending_armed'")
+        ).scalar_one()
+    engine.dispose()
+    assert armed == "false"
+
+    url, alembic = escenario("vacia.db")
+    alembic("upgrade", "f4c8e1a09b33")
+    alembic("upgrade", "head")
+    engine = create_engine(url)
+    with engine.connect() as conn:
+        filas = conn.execute(
+            text("SELECT count(*) FROM settings_kv WHERE key = 'sending_armed'")
+        ).scalar_one()
+    engine.dispose()
+    assert filas == 0
 
 
 def test_alembic_upgrade_head(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

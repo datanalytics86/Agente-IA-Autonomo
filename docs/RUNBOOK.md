@@ -9,7 +9,7 @@ PowerShell, desde la raíz del repositorio:
 ```powershell
 cd engine
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade "pip>=26.2"
+.\.venv\Scripts\python.exe -m pip install --upgrade "pip==26.2"
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 .\.venv\Scripts\python.exe main.py --mode demo
 .\.venv\Scripts\python.exe main.py --mode status
@@ -20,7 +20,7 @@ Bash:
 ```bash
 cd engine
 python -m venv .venv
-.venv/bin/python -m pip install --upgrade 'pip>=26.2'
+.venv/bin/python -m pip install --upgrade 'pip==26.2'
 .venv/bin/python -m pip install -e ".[dev]"
 .venv/bin/python main.py --mode demo
 .venv/bin/python main.py --mode status
@@ -50,6 +50,8 @@ Un solo proceso. El lock vive en la base.
 ```
 
 Si sending_armed está en falso (default), el worker no envía. Para armar outreach hacen falta las tres condiciones: `APP_MODE=prod`, `OUTREACH_ENABLED=true` y `settings_kv.sending_armed=true`, más la credencial del canal.
+
+Después de aplicar la migración `a91c0e44b2d7`, sending_armed queda detenido. Hay que confirmarlo y rearmar a mano solo con la aprobación del owner.
 
 ## Simulación
 
