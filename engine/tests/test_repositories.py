@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
 import subprocess
 import sys
@@ -467,6 +468,17 @@ def test_sending_armed_no_choca_si_las_dos_claves_existen(
     engine.dispose()
     assert armed == "false"
     assert filas == 1
+
+
+def test_booleano_de_la_migracion_solo_acepta_true() -> None:
+    path = ENGINE / "migrations" / "versions" / "f4c8e1a09b33_rename_kill_switch.py"
+    spec = importlib.util.spec_from_file_location("migracion_f4c8", path)
+    assert spec is not None and spec.loader is not None
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    assert modulo._booleano(True) is True
+    for valor in ("true", '"true"', 1, None, "false", False):
+        assert modulo._booleano(valor) is False
 
 
 def test_sending_armed_solo_el_booleano_json_true(

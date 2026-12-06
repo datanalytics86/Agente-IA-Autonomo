@@ -6,7 +6,6 @@ Create Date: 2026-12-06 12:40:00.000000
 
 """
 
-import json
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -19,25 +18,15 @@ depends_on: str | Sequence[str] | None = None
 
 
 def _booleano(value: object) -> bool:
-    """Solo el booleano JSON true arma. Texto, número y null quedan en false."""
-    parsed = value
-    if isinstance(value, str):
-        try:
-            parsed = json.loads(value)
-        except json.JSONDecodeError:
-            parsed = value
-    return parsed is True
+    """Solo el booleano JSON true arma. El driver ya entregó el valor decodificado."""
+    return value is True
 
 
 def _fila(clave: str) -> tuple[bool, object]:
-    row = (
-        op.get_bind()
-        .execute(
-            sa.text("SELECT value FROM settings_kv WHERE key = :clave"),
-            {"clave": clave},
-        )
-        .first()
+    sentencia = sa.text("SELECT value FROM settings_kv WHERE key = :clave").columns(
+        sa.column("value", sa.JSON())
     )
+    row = op.get_bind().execute(sentencia, {"clave": clave}).first()
     if row is None:
         return False, None
     return True, row[0]
