@@ -97,7 +97,7 @@ Reemplaza `logs.json`. Sin tope de filas. `id`, `ts`, `agent`, `level` (`debug`|
 
 `key` PK, `value` JSON, `updated_by`, `updated_at`.
 
-Claves reservadas: `kill_switch` (bool, default false), `quotas` (objeto), `prices` (objeto de paquetes), `hitl_response_rate_by_channel` (objeto), `video_enabled` (bool, default true).
+Claves reservadas: `sending_armed` (bool, default false), `quotas` (objeto), `prices` (objeto de paquetes), `hitl_response_rate_by_channel` (objeto), `video_enabled` (bool, default true).
 
 ## users
 

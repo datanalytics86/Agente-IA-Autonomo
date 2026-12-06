@@ -53,7 +53,7 @@ Esa línea base ya no describe el árbol actual. El demo de cierre tiene 6 leads
 | F2-03 | endpoints admin y SSE | A2 | ✅ | f96f839 | `test_sse_emite_y_cierra` |
 | F2-04 | export-openapi | A2 | ✅ | f96f839 | `test_openapi_tiene_los_paths_de_f0` |
 | F2-05 | dashboard conectado | A6 | ✅ | 4a17816 | 5 tests de Vitest |
-| F2-06 | ingresos, HITL, kill switch, costos | A6 | ✅ | 4a17816 | `test_metrics_salen_de_la_base` |
+| F2-06 | ingresos, HITL, sending_armed, costos | A6 | ✅ | 4a17816 | `test_metrics_salen_de_la_base` |
 | F2-07 | vistas nuevas | A6 | ✅ | 4a17816 | rutas en `apps/web/README.md` |
 | F3-01 | cliente LLM | A3 | ✅ | d09f330 | fallback `sin_key` en el demo |
 | F3-02 | Scout Places + demo | A3 | ✅ | c905390 | demo Scout 3 |
@@ -113,7 +113,7 @@ Esa línea base ya no describe el árbol actual. El demo de cierre tiene 6 leads
 | H22 | aprobar HITL vuelve a paused_from | A6 | ✅ | 4a17816 | `test_aprobar_hitl_vuelve_a_paused_from` |
 | H23 | pitches no se declaran chequeados | A6 | ✅ | f96f839 | `test_editar_deja_el_mensaje_en_checking` |
 | H24 | dashboard sin mock de producción | A6 | ✅ | 4a17816 | `mock.ts` solo en un test |
-| H25 | kill switch real | A6 A2 | ✅ | f96f839 | `test_kill_switch_persiste_y_app_mode_es_de_solo_lectura` |
+| H25 | sending_armed real | A6 A2 | ✅ | f96f839 | `test_sending_armed_persiste_y_app_mode_es_de_solo_lectura` |
 | H26 | costo y tokens desde llm_calls | A6 | ✅ | 4a17816 | `test_metrics_salen_de_la_base` |
 | H27 | auth admin | A2 A6 | ✅ | 80f5188 | `test_login_cookie_y_csrf` |
 | H28 | README sin ruta personal | A10 | ✅ | 4ae5920 | 0 coincidencias de T14 Gen 2 |

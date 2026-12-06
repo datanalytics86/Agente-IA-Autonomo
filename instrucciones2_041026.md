@@ -177,7 +177,7 @@ Gate de merge (B0): ruff + mypy + pytest del paquete tocado, build de front si a
 ### B7 — Documentación
 - [ ] **R2-B7-01** `docs/DEPLOY_VPS.md`: paso a paso en un VPS Ubuntu (Docker, firewall, DNS, `.env`, `docker compose -f infra/docker-compose.yml -f infra/docker-compose.prod.yml up -d`, `create-admin`, backups, actualización y rollback), con variantes para el dueño en Windows (cómo conectarse por SSH).
 - [ ] **R2-B7-02** `docs/GO_LIVE.md` actualizado: checklist del dueño en orden, cada credencial con dónde obtenerla y qué variable llena; plan de escalamiento gradual (modo sombra → semi-auto → auto).
-- [ ] **R2-B7-03** `docs/RUNBOOK.md`: pausar (kill switch), revisar HITL, responder solicitudes de derechos, rotar claves, restaurar backup, leer logs.
+- [ ] **R2-B7-03** `docs/RUNBOOK.md`: pausar (sending_armed), revisar HITL, responder solicitudes de derechos, rotar claves, restaurar backup, leer logs.
 
 ### B0 — Integración
 - [ ] **R2-B0-01** Corregir `docs/PROGRESS.md` e `docs/INFORME_FINAL.md` de la ronda 1 con una nota que remita a esta ronda (G24).

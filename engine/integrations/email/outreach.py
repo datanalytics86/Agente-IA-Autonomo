@@ -90,12 +90,12 @@ class SmtpOutreach:
         self,
         settings: Settings,
         *,
-        kill_switch: bool = False,
+        sending_armed: bool = False,
         suppressed: Callable[[str], bool] | None = None,
         transport: SmtpTransport | None = None,
     ) -> None:
         self.settings = settings
-        self.kill_switch = kill_switch
+        self.sending_armed = sending_armed
         self._suppressed = suppressed or (lambda _to: False)
         self._transport = transport or StdlibSmtpTransport(settings)
 
@@ -111,7 +111,7 @@ class SmtpOutreach:
     ) -> SendResult:
         reason = outreach_block_reason(
             self.settings,
-            kill_switch=self.kill_switch,
+            sending_armed=self.sending_armed,
             credential=outreach_has_credential(self.settings),
         )
         if reason:
@@ -136,13 +136,13 @@ class FakeOutreach:
         self,
         settings: Settings,
         *,
-        kill_switch: bool = False,
+        sending_armed: bool = False,
         suppressed: Callable[[str], bool] | None = None,
         rng: random.Random | None = None,
         bounce_rate: float | None = None,
     ) -> None:
         self.settings = settings
-        self.kill_switch = kill_switch
+        self.sending_armed = sending_armed
         self._suppressed = suppressed or (lambda _to: False)
         self._rng = rng
         if rng is not None and bounce_rate is None:
@@ -163,7 +163,7 @@ class FakeOutreach:
     ) -> SendResult:
         reason = outreach_block_reason(
             self.settings,
-            kill_switch=self.kill_switch,
+            sending_armed=self.sending_armed,
             credential=outreach_has_credential(self.settings),
         )
         if reason:

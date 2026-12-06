@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import { errorMessage } from '../api/http'
 import { fetchSettings, putSettings, settingsWithOnline } from '../api/settings'
 import type { Settings } from '../api/types'
-import { KillSwitchButton } from '../components/KillSwitchButton'
+import { SendingArmedButton } from '../components/SendingArmedButton'
 import { PageHeader } from '../components/PageHeader'
 import { QueryState } from '../components/QueryState'
 import { asRecord } from '../lib/records'
@@ -42,7 +42,7 @@ function ConfigPage() {
     <div className="space-y-5">
       <PageHeader
         title="Configuración"
-        subtitle="El modo demo o prod se muestra y no se edita. El kill switch sí se guarda."
+        subtitle="El modo demo o prod se muestra y no se edita. sending_armed sí se guarda."
       />
       <QueryState isPending={query.isPending} error={query.error}>
         {query.data && (
@@ -56,11 +56,11 @@ function ConfigPage() {
               <p className="mt-2 text-xs text-zinc-500">Visible y no editable desde esta UI.</p>
             </section>
             <section className={cardClass}>
-              <h2 className="text-sm font-semibold text-zinc-100">Kill switch</h2>
+              <h2 className="text-sm font-semibold text-zinc-100">Envíos</h2>
               <p className="mt-1 text-xs text-zinc-500">
                 Encendido arma los envíos. Apagado los detiene en el motor.
               </p>
-              <KillSwitchButton />
+              <SendingArmedButton />
             </section>
             <form
               className={`${cardClass} space-y-3`}
@@ -68,7 +68,7 @@ function ConfigPage() {
                 event.preventDefault()
                 if (!query.data) return
                 try {
-                  const next = settingsWithOnline(query.data, query.data.kill_switch)
+                  const next = settingsWithOnline(query.data, query.data.sending_armed)
                   save.mutate({
                     ...next,
                     quotas: parseObject(quotas, 'Cupos'),

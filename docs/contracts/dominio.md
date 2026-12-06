@@ -127,7 +127,7 @@ Un adaptador de canal envía a la red solo si se cumplen las cuatro:
 
 1. `APP_MODE=prod`
 2. `OUTREACH_ENABLED=true`
-3. `settings_kv.kill_switch == true` (armada). Default `false` (detenida).
+3. `settings_kv.sending_armed == true` (armada). Default `false` (detenida).
 4. Hay credencial de ese canal.
 
 Si falta una, el adaptador persiste el intento como `blocked` y no abre socket. Instagram, LinkedIn y WhatsApp en frío nunca salen del adaptador: quedan en `manual_pending`.

@@ -151,7 +151,7 @@ def read_settings_view(session: Session) -> dict[str, Any]:
             except (TypeError, ValueError):
                 continue
     return {
-        "kill_switch": _as_bool(repo.get("kill_switch", False)),
+        "sending_armed": _as_bool(repo.get("sending_armed", False)),
         "app_mode": get_settings().app_mode,
         "quotas": quotas if isinstance(quotas, dict) else default_quotas(),
         "prices": prices if isinstance(prices, dict) else default_prices(),
@@ -161,7 +161,7 @@ def read_settings_view(session: Session) -> dict[str, Any]:
 
 def write_settings(session: Session, email: str, payload: SettingsIn) -> dict[str, Any]:
     repo = SettingsRepository(session)
-    repo.put("kill_switch", payload.kill_switch, updated_by=email)
+    repo.put("sending_armed", payload.sending_armed, updated_by=email)
     if payload.quotas is not None:
         repo.put("quotas", payload.quotas, updated_by=email)
     if payload.prices is not None:

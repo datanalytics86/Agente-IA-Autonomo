@@ -47,7 +47,7 @@ Un solo proceso. El lock vive en la base.
 .\.venv\Scripts\python.exe main.py --mode worker
 ```
 
-Si el kill switch está en falso (default), el worker no envía. Para armar outreach hacen falta las tres condiciones: `APP_MODE=prod`, `OUTREACH_ENABLED=true` y `settings_kv.kill_switch=true`, más la credencial del canal.
+Si sending_armed está en falso (default), el worker no envía. Para armar outreach hacen falta las tres condiciones: `APP_MODE=prod`, `OUTREACH_ENABLED=true` y `settings_kv.sending_armed=true`, más la credencial del canal.
 
 ## Simulación
 

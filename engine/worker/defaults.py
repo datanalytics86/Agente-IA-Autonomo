@@ -197,7 +197,7 @@ class _SmtpBridge:
         html: str,
     ) -> SendResult:
         email_mod = importlib.import_module("integrations.email")
-        result = email_mod.build_outreach_email(get_settings(), kill_switch=True).send(
+        result = email_mod.build_outreach_email(get_settings(), sending_armed=True).send(
             message_id, to, subject, text, html
         )
         return SendResult(status=result.status, provider_message_id=result.provider_message_id)

@@ -31,9 +31,9 @@ En email B2B en frío las tasas suelen estar bastante por debajo del 12 %. El de
 | `/.env.example` y `engine/.env.example` | A0 | Deben permanecer idénticos |
 | `.gitignore` | A0 | |
 
-## ADR-005 — Kill switch
+## ADR-005 — Envíos armados
 
-`settings_kv.kill_switch=true` significa envío armado. El default es `false` (detenido). Apagarlo detiene todo envío en el tick siguiente. Hace falta además `APP_MODE=prod`, `OUTREACH_ENABLED=true` y la credencial del canal.
+`settings_kv.sending_armed=true` significa envío armado. El default es `false` (detenido). Apagarlo detiene todo envío en el tick siguiente. Hace falta además `APP_MODE=prod`, `OUTREACH_ENABLED=true` y la credencial del canal.
 
 ## ADR-006 — Modelos LLM
 

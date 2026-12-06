@@ -19,7 +19,7 @@ Fecha de revisión: 2026-10-04. Alcance: API, worker, sitio público, dashboard 
 |---|---|---|
 | Information disclosure | Correos o teléfonos en claro en la base o en logs | Supresión guarda SHA-256 del valor normalizado. Los tests no imprimen secretos |
 | Tampering | Un mensaje entrante o un HTML piden ignorar las reglas | Los prompts marcan el contenido externo como no confiable. El checker de reglas puede rechazar sin el juez |
-| Spoofing | Outreach frío por Instagram, LinkedIn o WhatsApp | Esos canales salen `manual_pending`. WhatsApp no se usa en frío. El envío real exige `APP_MODE=prod`, `OUTREACH_ENABLED=true`, `kill_switch=true` y credencial |
+| Spoofing | Outreach frío por Instagram, LinkedIn o WhatsApp | Esos canales salen `manual_pending`. WhatsApp no se usa en frío. El envío real exige `APP_MODE=prod`, `OUTREACH_ENABLED=true`, `sending_armed=true` y credencial |
 
 ## Sitio, landings y hosting
 

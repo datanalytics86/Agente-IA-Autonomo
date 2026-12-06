@@ -319,7 +319,7 @@ def test_login_cookie_y_csrf(client: TestClient) -> None:
     anonymous = client.get("/api/auth/me")
     assert anonymous.status_code == 401
     assert anonymous.json()["error"]["code"] == "unauthenticated"
-    denied = client.put("/api/settings", json={"kill_switch": True})
+    denied = client.put("/api/settings", json={"sending_armed": True})
     assert denied.status_code == 401
 
     login = client.post("/api/auth/login", json={"email": _EMAIL, "password": "no-es"})
@@ -341,14 +341,14 @@ def test_login_cookie_y_csrf(client: TestClient) -> None:
     assert me.status_code == 200
     assert me.json()["email"] == _EMAIL
 
-    missing = client.put("/api/settings", json={"kill_switch": False})
+    missing = client.put("/api/settings", json={"sending_armed": False})
     assert missing.status_code == 403
     assert missing.json()["error"]["code"] == "csrf_invalid"
 
     headers = {"X-CSRF-Token": client.cookies.get("csrf_token")}
     saved = client.put(
         "/api/settings",
-        json={"kill_switch": False, "app_mode": "prod"},
+        json={"sending_armed": False, "app_mode": "prod"},
         headers=headers,
     )
     assert saved.status_code == 200
@@ -819,20 +819,20 @@ def test_editar_deja_el_mensaje_en_checking(client: TestClient) -> None:
         assert lead.status == "revision"
 
 
-def test_kill_switch_persiste_y_app_mode_es_de_solo_lectura(client: TestClient) -> None:
+def test_sending_armed_persiste_y_app_mode_es_de_solo_lectura(client: TestClient) -> None:
     headers = _login(client)
     saved = client.put(
         "/api/settings",
-        json={"kill_switch": True, "app_mode": "prod", "quotas": {"scout_daily_limit": 3}},
+        json={"sending_armed": True, "app_mode": "prod", "quotas": {"scout_daily_limit": 3}},
         headers=headers,
     )
     assert saved.status_code == 200, saved.text
-    assert saved.json()["kill_switch"] is True
+    assert saved.json()["sending_armed"] is True
     assert saved.json()["app_mode"] == "demo"
     with session_scope() as session:
-        assert SettingsRepository(session).get("kill_switch") is True
+        assert SettingsRepository(session).get("sending_armed") is True
     again = client.get("/api/settings")
-    assert again.json()["kill_switch"] is True
+    assert again.json()["sending_armed"] is True
     assert again.json()["app_mode"] == "demo"
     assert again.json()["quotas"]["scout_daily_limit"] == 3
 

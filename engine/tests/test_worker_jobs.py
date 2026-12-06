@@ -200,7 +200,25 @@ def test_borrador_pasa_el_checker(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.approved, result.reasons
 
 
-def test_kill_switch_no_envia(session: Session) -> None:
+def test_default_no_envia_y_sending_armed_si(session: Session) -> None:
+    lead = _lead(
+        session,
+        business="Estudio Armed",
+        contact_email="armed@estudio.cl",
+        place_id="place-armed",
+    )
+    _queued(session, lead)
+    moment = datetime(2026, 3, 3, 10, 0, tzinfo=TZ)
+    stopped = MemoryOutreach()
+    assert execute("outreach_send", job_outreach, _ctx(session, moment, stopped)) == 0
+    assert stopped.sent == []
+    SettingsRepository(session).put("sending_armed", True, updated_by="test")
+    armed = MemoryOutreach()
+    assert execute("outreach_send", job_outreach, _ctx(session, moment, armed)) == 1
+    assert armed.sent == ["armed@estudio.cl"]
+
+
+def test_sending_armed_no_envia(session: Session) -> None:
     lead = _lead(session)
     _queued(session, lead)
     ctx = _ctx(session, datetime(2026, 3, 3, 14, 0, tzinfo=TZ), MemoryOutreach())
@@ -214,7 +232,7 @@ def test_kill_switch_no_envia(session: Session) -> None:
 def test_organismo_publico_en_cola_no_se_envia(session: Session) -> None:
     from db.models import Suppression
 
-    SettingsRepository(session).put("kill_switch", True, updated_by="test")
+    SettingsRepository(session).put("sending_armed", True, updated_by="test")
     gob = _lead(
         session,
         business="Municipalidad",
@@ -285,7 +303,7 @@ def test_email_suprimido_no_recibe_mas(session: Session) -> None:
 
 
 def test_envio_dentro_de_ventana_marca_enviado(session: Session) -> None:
-    SettingsRepository(session).put("kill_switch", True, updated_by="test")
+    SettingsRepository(session).put("sending_armed", True, updated_by="test")
     lead = _lead(session)
     _queued(session, lead)
     box = MemoryOutreach()

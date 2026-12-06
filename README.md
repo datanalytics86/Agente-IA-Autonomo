@@ -26,7 +26,7 @@ Desde `engine/`, con el venv activo:
 | `api` | API HTTP |
 | `export-openapi` | Vuelca el OpenAPI generado |
 | `create-admin` | Crea el usuario del panel. Email y clave salen del entorno |
-| `worker` | Jobs. Con el kill switch en falso no envía |
+| `worker` | Jobs. Con sending_armed en falso no envía |
 | `simulate` | Reloj falso. `--days` y `--seed` |
 
 ## Instalación
@@ -70,6 +70,6 @@ El panel abre http://localhost:8080/admin/. El sitio, en `apps/site`, usa `npm r
 ## Reglas que el código no cruza
 
 - Precio publicado del paquete: 250.000 a 450.000 CLP. Un deal de 2.800.000 CLP o más, o una tasa de respuesta bajo el umbral configurado, para en revisión humana.
-- Outreach real solo con las tres condiciones: `APP_MODE=prod`, `OUTREACH_ENABLED=true` y `settings_kv.kill_switch=true`, más la credencial del canal. El default es demo, dry-run, outreach apagado y kill switch en falso.
+- Outreach real solo con las tres condiciones: `APP_MODE=prod`, `OUTREACH_ENABLED=true` y `settings_kv.sending_armed=true`, más la credencial del canal. El default es demo, dry-run, outreach apagado y sending_armed en falso.
 - WhatsApp no se usa en frío. Instagram y LinkedIn no se automatizan.
 - No hay cobro real en demo. El checkout falso dice que no se hizo ningún cobro.
