@@ -51,6 +51,8 @@ Un solo proceso. El lock vive en la base.
 
 Si sending_armed está en falso (default), el worker no envía. Para armar outreach hacen falta las tres condiciones: `APP_MODE=prod`, `OUTREACH_ENABLED=true` y `settings_kv.sending_armed=true`, más la credencial del canal.
 
+Después de aplicar la migración `a91c0e44b2d7`, sending_armed queda detenido. Hay que confirmarlo y rearmar a mano solo con la aprobación del owner.
+
 ## Simulación
 
 No usa red. La misma semilla y los mismos días reescriben el mismo reporte.
