@@ -245,7 +245,9 @@ def test_organismo_publico_en_cola_no_se_envia(session: Session) -> None:
     assert box.sent == ["persona@estudio-envio.cl"]
     assert MessageRepository(session).list(lead_id=gob.id)[0].status == "blocked"
     assert MessageRepository(session).list(lead_id=pjud.id)[0].status == "blocked"
-    assert LeadRepository(session).get(gob.id).status == "pitch_listo"  # type: ignore[union-attr]
+    assert LeadRepository(session).get(gob.id).status == "perdido"  # type: ignore[union-attr]
+    assert LeadRepository(session).get(pjud.id).status == "perdido"  # type: ignore[union-attr]
+    assert LeadRepository(session).get(normal.id).status == "enviado"  # type: ignore[union-attr]
     assert list(session.scalars(select(Suppression))) == []
 
 

@@ -395,6 +395,17 @@ _ORGANISMOS = (
 )
 
 
+def retirar_organismo(session: Session, lead: Lead) -> bool:
+    """Saca al organismo de la cola. No crea supresión ni borra filas."""
+    if not es_organismo_publico(lead.contact_email, lead.website_url):
+        return False
+    from core.states import TRANSITIONS, transition
+
+    if "perdido" in TRANSITIONS.get(lead.status, frozenset()):
+        transition(session, lead, "perdido", actor="sistema", reason="organismo público")
+    return True
+
+
 def es_organismo_publico(email: str | None = "", website: str | None = "") -> bool:
     """True si el sitio o el correo es de un organismo público. No es una baja."""
     hosts: list[str] = []

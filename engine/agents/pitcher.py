@@ -10,7 +10,7 @@ from agents.runtime import add_business_days, log_event, set_column_status
 from core.compliance import legal_footer
 from core.config import get_settings
 from core.states import transition
-from core.suppression import is_suppressed
+from core.suppression import es_organismo_publico, is_suppressed, retirar_organismo
 from db.models import Message, utcnow
 from db.repositories import LeadRepository, MessageRepository
 
@@ -32,6 +32,8 @@ def ensure_draft(ctx: AgentContext) -> Message | None:
         return None
     lead = LeadRepository(ctx.session).get(ctx.lead_id)
     if lead is None or lead.status != "pitch_listo" or lead.high_value:
+        return None
+    if retirar_organismo(ctx.session, lead):
         return None
     repo = MessageRepository(ctx.session)
     existing = [
@@ -88,6 +90,13 @@ class PitcherAgent:
             message = f"sin envío · {lead.business} en revisión"
             log_event("Pitcher", message, level="warn", session=ctx.session, lead_id=lead.id)
             return AgentResult(lead_id=lead.id, ok=True, events=[message], output={"sent": False})
+        if es_organismo_publico(lead.contact_email, lead.website_url):
+            retirar_organismo(ctx.session, lead)
+            note = f"organismo público · {lead.business}"
+            log_event("Pitcher", note, session=ctx.session, lead_id=lead.id)
+            return AgentResult(
+                lead_id=lead.id, ok=True, events=[note], output={"sent": False, "skipped": True}
+            )
         if lead.status != "pitch_listo":
             return AgentResult(lead_id=lead.id, ok=True, events=[], output={"skipped": True})
 

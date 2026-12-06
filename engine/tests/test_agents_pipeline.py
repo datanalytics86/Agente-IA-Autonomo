@@ -113,6 +113,46 @@ def _message(session: Session, lead: Lead, **overrides: Any) -> Message:
     return MessageRepository(session).add(Message(**data))
 
 
+def test_pitcher_descarta_organismo_sin_mensaje_ni_llm(env: Path) -> None:
+    from db.models import LlmCall, Suppression
+
+    def boom(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("no debe llamar al LLM")
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr("integrations.llm.base.build_llm", boom)
+    try:
+        with session_scope() as session:
+            gob = _lead(
+                session,
+                business="Municipalidad",
+                contact_email="alcalde@muni.gob.cl",
+                website_url="https://www.muni.gob.cl",
+                place_id="place-pitch-gob",
+            )
+            normal = _lead(
+                session,
+                business="Estudio Norte",
+                contact_email="persona@estudio.cl",
+                website_url="https://estudio.cl",
+                place_id="place-pitch-normal",
+                diagnosis={},
+            )
+            gob_id, normal_id = gob.id, normal.id
+            assert ensure_draft(AgentContext(session, lead_id=gob_id)) is None
+            PitcherAgent().run(AgentContext(session, lead_id=gob_id))
+            ensure_draft(AgentContext(session, lead_id=normal_id))
+            PitcherAgent().run(AgentContext(session, lead_id=normal_id))
+            assert MessageRepository(session).list(lead_id=gob_id) == []
+            assert MessageRepository(session).list(lead_id=normal_id) == []
+            assert LeadRepository(session).get(gob_id).status == "perdido"  # type: ignore[union-attr]
+            assert LeadRepository(session).get(normal_id).status == "pitch_listo"  # type: ignore[union-attr]
+            assert list(session.scalars(select(LlmCall))) == []
+            assert list(session.scalars(select(Suppression))) == []
+    finally:
+        monkey.undo()
+
+
 def test_temas_mapean_rubros_y_no_filtran_el_id() -> None:
     assert set(THEME_BY_CATEGORY) == set(CATEGORY_SLUGS)
     assert set(THEME_BY_CATEGORY.values()) == set(THEMES)
