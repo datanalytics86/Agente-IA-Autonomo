@@ -118,8 +118,17 @@ def test_retencion_l1_purga_solo_lo_viejo_y_deja_la_supresion(session: Session) 
     cuerpo_viejo = _mensaje(
         session, viejo, cuando=AHORA - timedelta(days=91), cuerpo="texto de hace 91 días"
     )
+    cuerpo_limite = _mensaje(
+        session, reciente, cuando=AHORA - timedelta(days=90), cuerpo="texto de hace 90 días"
+    )
+    justo = _lead(
+        session,
+        business="Estudio Justo",
+        contact_email="justo@estudio.cl",
+        place_id="place-l1-89",
+    )
     cuerpo_reciente = _mensaje(
-        session, reciente, cuando=AHORA - timedelta(days=89), cuerpo="texto de hace 89 días"
+        session, justo, cuando=AHORA - timedelta(days=89), cuerpo="texto de hace 89 días"
     )
     cuerpo_cliente = _mensaje(
         session, cliente, cuando=AHORA - timedelta(days=91), cuerpo="texto del cliente"
@@ -142,11 +151,12 @@ def test_retencion_l1_purga_solo_lo_viejo_y_deja_la_supresion(session: Session) 
     motivo = baja.reason
     creada = baja.created_at
 
-    assert aplicar(session, AHORA, dry_run=True) == 2
+    detalle = baja.detail
+    assert aplicar(session, AHORA, dry_run=True) == 1
     assert cuerpo_viejo.body_text == "texto de hace 91 días"
-    assert baja.detail is not None
+    assert baja.detail == detalle
 
-    assert aplicar(session, AHORA, dry_run=False) == 2
+    assert aplicar(session, AHORA, dry_run=False) == 1
     assert cuerpo_viejo.body_text == ""
     assert cuerpo_viejo.body_html is None
     assert cuerpo_viejo.created_at == fecha
@@ -154,6 +164,7 @@ def test_retencion_l1_purga_solo_lo_viejo_y_deja_la_supresion(session: Session) 
     assert cuerpo_viejo.status == estado
     assert cuerpo_viejo.intent == intent
     assert cuerpo_viejo.check_result == clase
+    assert cuerpo_limite.body_text == "texto de hace 90 días"
     assert cuerpo_reciente.body_text == "texto de hace 89 días"
     assert cuerpo_cliente.body_text == "texto del cliente"
     guardada = session.get(Suppression, baja.id)
@@ -161,7 +172,7 @@ def test_retencion_l1_purga_solo_lo_viejo_y_deja_la_supresion(session: Session) 
     assert guardada.value_hash == hash_baja
     assert guardada.reason == motivo
     assert guardada.created_at == creada
-    assert guardada.detail is None
+    assert guardada.detail == detalle
 
     assert aplicar(session, AHORA, dry_run=False) == 0
     assert cuerpo_viejo.body_text == ""

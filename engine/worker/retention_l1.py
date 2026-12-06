@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from db.models import Lead, Message, Suppression
+from db.models import Lead, Message
 from db.session import session_scope
 from worker.persist import patch_fields
 
@@ -28,9 +28,9 @@ def _ultimo(messages: list[Message]) -> datetime | None:
 
 
 def aplicar(session: Session, now: datetime, *, dry_run: bool) -> int:
-    """Vacía body_text si el último mensaje del lead tiene más de 90 días.
+    """Vacía body_text y body_html si el último mensaje del lead tiene más de 90 días.
 
-    No toca leads cliente. No borra supresiones: solo quita el texto extra.
+    No toca leads cliente ni filas de supresión.
     """
     corte = now - timedelta(days=_DIAS)
     cambios = 0
@@ -55,12 +55,6 @@ def aplicar(session: Session, now: datetime, *, dry_run: bool) -> int:
                 continue
             message.body_text = ""
             message.body_html = None
-    for row in session.scalars(select(Suppression)).all():
-        if not row.detail:
-            continue
-        cambios += 1
-        if not dry_run:
-            row.detail = None
     if cambios and not dry_run:
         session.flush()
     return cambios
