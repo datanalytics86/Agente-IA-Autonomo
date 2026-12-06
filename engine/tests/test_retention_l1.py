@@ -15,6 +15,7 @@ from core.suppression import is_suppressed
 from db.models import Lead, Message, Suppression
 from db.repositories import LeadRepository, MessageRepository, SuppressionRepository
 from db.session import create_all, reset_engine, session_scope
+from worker import retention_l1
 from worker.clock import FakeClock
 from worker.defaults import build_default_ports
 from worker.ports import JobContext, SendResult
@@ -266,8 +267,14 @@ def test_retencion_l1_no_deja_enviable_un_queued_vacio(session: Session) -> None
 
 
 def test_main_sin_apply_no_escribe_y_con_apply_purga(
-    session: Session, capsys: pytest.CaptureFixture[str]
+    session: Session, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    class _Reloj:
+        @staticmethod
+        def now(tz: object = None) -> datetime:
+            return AHORA
+
+    monkeypatch.setattr(retention_l1, "datetime", _Reloj)
     lead = _lead(
         session,
         business="Estudio Main",

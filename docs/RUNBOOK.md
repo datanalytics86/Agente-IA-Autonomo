@@ -73,7 +73,7 @@ Desde `engine`, primero el conteo. Sin flags no escribe:
 python -m worker.retention_l1
 ```
 
-Después, un backup de la base. El comando es el de `infra/scripts/backup.sh`, sin contraseña en la línea: si `PGPASSWORD` hace falta, queda en el entorno y no en el comando.
+Después, un backup de la misma base que usa `DATABASE_URL`. `PGHOST`, `PGPORT`, `PGUSER` y `PGDATABASE` tienen que apuntar a esa base. El comando es el de `infra/scripts/backup.sh`, sin contraseña en la línea: si `PGPASSWORD` hace falta, queda en el entorno y no en el comando. El volcado y la escritura van encadenados:
 
 ```bash
 mkdir -p ./backups
@@ -81,13 +81,8 @@ pg_dump --format=custom --file="./backups/agencia-antes-l1.dump" \
   --host="${PGHOST:-localhost}" \
   --port="${PGPORT:-5432}" \
   --username="${PGUSER:-agencia}" \
-  --dbname="${PGDATABASE:-agencia}"
-```
-
-Recién después, la escritura:
-
-```bash
-python -m worker.retention_l1 --apply
+  --dbname="${PGDATABASE:-agencia}" \
+  && python -m worker.retention_l1 --apply
 ```
 
 ## Simulación
