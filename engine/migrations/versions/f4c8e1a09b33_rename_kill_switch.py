@@ -17,9 +17,24 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+def _mover(origen: str, destino: str) -> None:
+    conn = op.get_bind()
+    presente = conn.execute(
+        sa.text("SELECT 1 FROM settings_kv WHERE key = :clave"),
+        {"clave": origen},
+    ).first()
+    if presente is None:
+        return
+    conn.execute(sa.text("DELETE FROM settings_kv WHERE key = :clave"), {"clave": destino})
+    conn.execute(
+        sa.text("UPDATE settings_kv SET key = :destino WHERE key = :origen"),
+        {"destino": destino, "origen": origen},
+    )
+
+
 def upgrade() -> None:
-    op.execute(sa.text("UPDATE settings_kv SET key = 'sending_armed' WHERE key = 'kill_switch'"))
+    _mover("kill_switch", "sending_armed")
 
 
 def downgrade() -> None:
-    op.execute(sa.text("UPDATE settings_kv SET key = 'kill_switch' WHERE key = 'sending_armed'"))
+    _mover("sending_armed", "kill_switch")
