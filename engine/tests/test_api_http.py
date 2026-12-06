@@ -526,6 +526,14 @@ def test_owner_corrige_un_error_y_el_opt_out_no_se_toca(client: TestClient) -> N
     )
     assert vacia.status_code == 422
     assert vacia.json()["error"]["message"] == "la evidencia es obligatoria"
+    with session_scope() as session:
+        _lead(
+            session,
+            business="Error Operador",
+            contact_email="error@estudio.cl",
+            place_id="place-correccion-error",
+            status="enviado",
+        )
     ok = client.post(
         f"/api/compliance/suppression/{row_id}/correction",
         headers=headers,
@@ -563,7 +571,7 @@ def test_owner_corrige_un_error_y_el_opt_out_no_se_toca(client: TestClient) -> N
         json={"evidence": "el operador se equivocó"},
     )
     assert negada.status_code == 422
-    assert negada.json()["error"]["message"] == "un opt-out del titular no se corrige"
+    assert negada.json()["error"]["message"] == "solo se corrige un alta del operador"
     with session_scope() as session:
         fila = session.get(Suppression, titular_id)
         assert fila is not None
@@ -595,6 +603,14 @@ def test_una_baja_posterior_reactiva_y_no_se_puede_corregir(client: TestClient) 
     )
     assert creada.status_code == 201, creada.text
     row_id = creada.json()["id"]
+    with session_scope() as session:
+        _lead(
+            session,
+            business="Gmail Posterior",
+            contact_email="persona@gmail.com",
+            place_id="place-baja-posterior",
+            status="enviado",
+        )
     corregida = client.post(
         f"/api/compliance/suppression/{row_id}/correction",
         headers=headers,
@@ -602,13 +618,8 @@ def test_una_baja_posterior_reactiva_y_no_se_puede_corregir(client: TestClient) 
     )
     assert corregida.status_code == 200, corregida.text
     with session_scope() as session:
-        lead = _lead(
-            session,
-            business="Gmail Posterior",
-            contact_email="persona@gmail.com",
-            place_id="place-baja-posterior",
-            status="enviado",
-        )
+        lead = session.scalar(select(Lead).where(Lead.contact_email == "persona@gmail.com"))
+        assert lead is not None
         assert is_suppressed(session, lead) is False
         record_opt_out(session, lead, channel="email", reason="opt-out", text="basta")
         fila = session.get(Suppression, row_id)
@@ -624,7 +635,7 @@ def test_una_baja_posterior_reactiva_y_no_se_puede_corregir(client: TestClient) 
         json={"evidence": "el operador insiste"},
     )
     assert negada.status_code == 422
-    assert negada.json()["error"]["message"] == "un opt-out del titular no se corrige"
+    assert negada.json()["error"]["message"] == "solo se corrige un alta del operador"
     with session_scope() as session:
         fila = session.get(Suppression, row_id)
         assert fila is not None
@@ -643,7 +654,12 @@ def test_motivo_libre_sin_origen_operador_no_se_corrige(client: TestClient, reas
     creada = client.post(
         "/api/compliance/suppression",
         headers=headers,
-        json={"kind": "email", "value": f"{reason.split()[0]}@estudio.cl", "reason": reason},
+        json={
+            "kind": "email",
+            "value": f"{reason.split()[0]}@estudio.cl",
+            "reason": reason,
+            "origen": "operador",
+        },
     )
     assert creada.status_code == 201, creada.text
     row_id = creada.json()["id"]
@@ -653,11 +669,11 @@ def test_motivo_libre_sin_origen_operador_no_se_corrige(client: TestClient, reas
         json={"evidence": "texto libre no alcanza"},
     )
     assert negada.status_code == 422
-    assert negada.json()["error"]["message"] == "un opt-out del titular no se corrige"
+    assert negada.json()["error"]["message"] == "el motivo es una baja del titular"
     with session_scope() as session:
         fila = session.get(Suppression, row_id)
         assert fila is not None
-        assert fila.origen == "titular"
+        assert fila.origen == "operador"
         assert fila.corrected_at is None
 
 
@@ -690,7 +706,7 @@ def test_alta_titular_sube_operador_y_no_al_reves(client: TestClient) -> None:
         json={"evidence": "ya es del titular"},
     )
     assert negada.status_code == 422
-    assert negada.json()["error"]["message"] == "un opt-out del titular no se corrige"
+    assert negada.json()["error"]["message"] == "solo se corrige un alta del operador"
     with session_scope() as session:
         fila = session.get(Suppression, row_id)
         assert fila is not None
@@ -749,7 +765,7 @@ def test_fila_existente_sin_origen_no_se_corrige(client: TestClient) -> None:
         json={"evidence": "fila anterior a la columna origen"},
     )
     assert negada.status_code == 422
-    assert negada.json()["error"]["message"] == "un opt-out del titular no se corrige"
+    assert negada.json()["error"]["message"] == "solo se corrige un alta del operador"
     with session_scope() as session:
         guardada = session.get(Suppression, row_id)
         assert guardada is not None
@@ -771,6 +787,14 @@ def test_realta_de_fila_corregida_vuelve_a_bloquear(client: TestClient) -> None:
     creada = client.post("/api/compliance/suppression", headers=headers, json=cuerpo)
     assert creada.status_code == 201, creada.text
     row_id = creada.json()["id"]
+    with session_scope() as session:
+        _lead(
+            session,
+            business="Realta Estudio",
+            contact_email="realta@estudio.cl",
+            place_id="place-realta",
+            status="enviado",
+        )
     ok = client.post(
         f"/api/compliance/suppression/{row_id}/correction",
         headers=headers,
@@ -807,6 +831,216 @@ def test_realta_de_fila_corregida_vuelve_a_bloquear(client: TestClient) -> None:
     assert largo.status_code == 422
     assert largo.json()["error"]["message"] == "id inválido"
     assert secreto not in largo.text
+
+
+def test_mensaje_entrante_impide_la_correccion(client: TestClient) -> None:
+    from db.models import Message, Suppression
+
+    headers = _login(client)
+    creada = client.post(
+        "/api/compliance/suppression",
+        headers=headers,
+        json={
+            "kind": "email",
+            "value": "entro@estudio.cl",
+            "reason": "manual",
+            "origen": "operador",
+        },
+    )
+    assert creada.status_code == 201, creada.text
+    row_id = creada.json()["id"]
+    with session_scope() as session:
+        lead = _lead(
+            session,
+            business="Entrante",
+            contact_email="entro@estudio.cl",
+            place_id="place-entrante",
+            status="enviado",
+        )
+        session.add(
+            Message(
+                lead_id=lead.id,
+                thread_id=lead.id,
+                direction="in",
+                channel="email_outreach",
+                status="received",
+                body_text="no me escriban",
+            )
+        )
+    negada = client.post(
+        f"/api/compliance/suppression/{row_id}/correction",
+        headers=headers,
+        json={"evidence": "no había respuesta"},
+    )
+    assert negada.status_code == 422
+    assert negada.json()["error"]["message"] == "no se puede ligar la fila sin una baja del titular"
+    with session_scope() as session:
+        fila = session.get(Suppression, row_id)
+        assert fila is not None
+        assert fila.corrected_at is None
+
+
+def test_sin_lead_no_se_puede_corregir(client: TestClient) -> None:
+    headers = _login(client)
+    creada = client.post(
+        "/api/compliance/suppression",
+        headers=headers,
+        json={
+            "kind": "email",
+            "value": "huerfano@estudio.cl",
+            "reason": "manual",
+            "origen": "operador",
+        },
+    )
+    assert creada.status_code == 201, creada.text
+    negada = client.post(
+        f"/api/compliance/suppression/{creada.json()['id']}/correction",
+        headers=headers,
+        json={"evidence": "no hay ficha"},
+    )
+    assert negada.status_code == 422
+    assert negada.json()["error"]["message"] == "no se puede ligar la fila sin una baja del titular"
+
+
+def test_evento_de_baja_web_impide_la_correccion(client: TestClient) -> None:
+    from db.models import Event, Suppression
+
+    headers = _login(client)
+    creada = client.post(
+        "/api/compliance/suppression",
+        headers=headers,
+        json={
+            "kind": "email",
+            "value": "token@estudio.cl",
+            "reason": "manual",
+            "origen": "operador",
+        },
+    )
+    assert creada.status_code == 201, creada.text
+    row_id = creada.json()["id"]
+    with session_scope() as session:
+        lead = _lead(
+            session,
+            business="Token Web",
+            contact_email="token@estudio.cl",
+            place_id="place-token-web",
+            status="enviado",
+        )
+        session.add(Event(agent="api", level="info", message="baja solicitada", lead_id=lead.id))
+    negada = client.post(
+        f"/api/compliance/suppression/{row_id}/correction",
+        headers=headers,
+        json={"evidence": "no usó el enlace"},
+    )
+    assert negada.status_code == 422
+    assert negada.json()["error"]["message"] == "no se puede ligar la fila sin una baja del titular"
+    with session_scope() as session:
+        assert session.get(Suppression, row_id).corrected_at is None  # type: ignore[union-attr]
+
+
+def test_alta_titular_registra_canal_y_el_otro_correo(client: TestClient) -> None:
+    from db.models import Suppression, SuppressionCorrection
+    from db.repositories import SuppressionRepository
+
+    headers = _login(client)
+    with session_scope() as session:
+        _lead(
+            session,
+            business="Otro Correo",
+            contact_email="origen@estudio.cl",
+            place_id="place-otro-correo",
+            status="enviado",
+        )
+    alta = client.post(
+        "/api/compliance/suppression",
+        headers=headers,
+        json={
+            "kind": "phone",
+            "value": "+56911112222",
+            "reason": "lo pidió",
+            "origen": "titular",
+            "canal": "telefono",
+            "nota": "llamó a la oficina",
+            "correo_origen": "origen@estudio.cl",
+        },
+    )
+    assert alta.status_code == 201, alta.text
+    with session_scope() as session:
+        repo = SuppressionRepository(session)
+        assert repo.contains("phone", "+56911112222") is True
+        assert repo.contains("email", "origen@estudio.cl") is True
+        assert repo.contains("lead", "place-otro-correo") is True
+        nota = session.scalar(
+            select(SuppressionCorrection).where(SuppressionCorrection.result == "manual_titular")
+        )
+        assert nota is not None
+        assert nota.motive == "telefono"
+        assert nota.evidence == "llamó a la oficina"
+        assert nota.actor_email == _EMAIL
+        telefono = session.scalar(select(Suppression).where(Suppression.kind == "phone"))
+        correo = session.scalar(
+            select(Suppression).where(
+                Suppression.kind == "email",
+                Suppression.value_hash == repo.find("email", "origen@estudio.cl").value_hash,  # type: ignore[union-attr]
+            )
+        )
+        assert telefono is not None and telefono.origen == "titular"
+        assert correo is not None and correo.origen == "titular"
+        telefono_id = telefono.id
+        correo_id = correo.id
+    for row_id in (telefono_id, correo_id):
+        negada = client.post(
+            f"/api/compliance/suppression/{row_id}/correction",
+            headers=headers,
+            json={"evidence": "fue un error"},
+        )
+        assert negada.status_code == 422
+
+
+def test_fallo_de_auditoria_no_filtra_la_evidencia(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from api import services
+
+    secreto = "EVIDENCIA-SECRETA-NO-LOG"
+    headers = _login(client)
+    with session_scope() as session:
+        _lead(
+            session,
+            business="Pii",
+            contact_email="pii@estudio.cl",
+            place_id="place-pii",
+            status="enviado",
+        )
+    creada = client.post(
+        "/api/compliance/suppression",
+        headers=headers,
+        json={
+            "kind": "email",
+            "value": "pii@estudio.cl",
+            "reason": "manual",
+            "origen": "operador",
+        },
+    )
+    assert creada.status_code == 201, creada.text
+
+    def boom(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError(secreto)
+
+    monkeypatch.setattr(services, "session_scope", boom)
+    caplog.set_level(logging.ERROR, logger="api")
+    respuesta = client.post(
+        f"/api/compliance/suppression/{creada.json()['id']}/correction",
+        headers=headers,
+        json={"evidence": "   ", "motive": secreto},
+    )
+    assert respuesta.status_code == 422
+    assert respuesta.json()["error"]["message"] == "la evidencia es obligatoria"
+    assert secreto not in respuesta.text
+    assert secreto not in caplog.text
+    assert "RuntimeError" in caplog.text
 
 
 def test_admin_rechaza_el_sufijo_publico_gob_cl(client: TestClient) -> None:

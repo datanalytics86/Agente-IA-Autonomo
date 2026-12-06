@@ -236,6 +236,9 @@ def suppression_add(payload: SuppressionIn, session: Db, user: AuthUser) -> dict
         payload.reason,
         origen=payload.origen,
         actor_email=user.email,
+        canal=payload.canal,
+        nota=payload.nota,
+        correo_origen=payload.correo_origen,
     )
 
 

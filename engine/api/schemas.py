@@ -319,6 +319,9 @@ class SuppressionIn(BaseModel):
     value: str
     reason: str
     origen: str | None = None
+    canal: str | None = None
+    nota: str | None = None
+    correo_origen: str | None = None
 
     @field_validator("kind", "value", "reason")
     @classmethod

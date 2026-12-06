@@ -250,20 +250,39 @@ class ProjectRepository:
         return list(self.session.scalars(stmt).all())
 
 
+def _tras_bloquear() -> None:
+    """Espera de la prueba de carrera. En producción no hace nada."""
+    return
+
+
 class SuppressionRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def find(self, kind: str, raw_value: str) -> Suppression | None:
+    def _fila(self, stmt: Select[Any]) -> Suppression | None:
+        bind = self.session.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            stmt = stmt.with_for_update()
+        stmt = stmt.execution_options(populate_existing=True)
+        row = self.session.scalars(stmt).first()
+        if row is not None and bind is not None and bind.dialect.name == "postgresql":
+            _tras_bloquear()
+        return row
+
+    def find(self, kind: str, raw_value: str, *, lock: bool = False) -> Suppression | None:
         if not raw_value or not raw_value.strip():
             return None
         digest = contact_hash(kind, raw_value)
-        return self.session.scalar(
-            select(Suppression).where(
-                Suppression.kind == kind,
-                Suppression.value_hash == digest,
-            )
+        stmt = select(Suppression).where(
+            Suppression.kind == kind,
+            Suppression.value_hash == digest,
         )
+        if lock:
+            return self._fila(stmt)
+        return self.session.scalars(stmt).first()
+
+    def get_for_update(self, row_id: str) -> Suppression | None:
+        return self._fila(select(Suppression).where(Suppression.id == row_id))
 
     def contains(self, kind: str, raw_value: str) -> bool:
         if not raw_value or not raw_value.strip():

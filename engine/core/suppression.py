@@ -324,6 +324,77 @@ def clean_opt_out_text(text: str | None) -> str | None:
     return body[:_DETAIL_MAX]
 
 
+def motivo_impide_correccion(reason: str) -> bool:
+    """True si el motivo, ya normalizado, es una baja del titular."""
+    from db.normalize import normalize_business
+
+    plano = normalize_business(reason or "")
+    return any(
+        token in plano
+        for token in ("baja", "opt-out", "opt out", "opt_out", "unsubscribe", "no contactar")
+    )
+
+
+def relacion_impide_correccion(session: Session, row: Suppression) -> bool:
+    """True si hay rastro del titular o no se puede ligar la fila. Fail-closed."""
+    if (row.source or "").strip().lower() == "web":
+        return True
+    leads = _leads_ligados(session, row)
+    if not leads:
+        return True
+    ids = [lead.id for lead in leads]
+    entrante = session.scalar(
+        select(Message.id).where(Message.lead_id.in_(ids), Message.direction == "in").limit(1)
+    )
+    if entrante is not None:
+        return True
+    from db.models import LeadEvent
+
+    evento = session.scalar(
+        select(Event.id).where(Event.lead_id.in_(ids), Event.message == "baja solicitada").limit(1)
+    )
+    if evento is not None:
+        return True
+    estado = session.scalar(
+        select(LeadEvent.id)
+        .where(LeadEvent.lead_id.in_(ids), LeadEvent.reason == "baja solicitada")
+        .limit(1)
+    )
+    return estado is not None
+
+
+def _coincide(lead: Lead, kind: str, digest: str) -> bool:
+    if kind == "email" and lead.contact_email:
+        return contact_hash("email", lead.contact_email) == digest
+    if kind == "phone" and lead.phone_public:
+        return contact_hash("phone", lead.phone_public) == digest
+    if kind == "instagram" and lead.instagram_handle:
+        return contact_hash("instagram", lead.instagram_handle) == digest
+    if kind == "linkedin" and lead.linkedin_url:
+        return contact_hash("linkedin", lead.linkedin_url) == digest
+    if kind == "lead":
+        if lead.place_id and contact_hash("lead", lead.place_id) == digest:
+            return True
+        return contact_hash("lead", lead.id) == digest
+    if kind == "domain":
+        email = lead.contact_email or ""
+        if "@" in email and contact_hash("domain", email.split("@", 1)[1]) == digest:
+            return True
+        if lead.website_url:
+            host = normalize_host(lead.website_url)
+            if host and contact_hash("domain", host) == digest:
+                return True
+    return False
+
+
+def _leads_ligados(session: Session, row: Suppression) -> list[Lead]:
+    return [
+        lead
+        for lead in session.scalars(select(Lead)).all()
+        if _coincide(lead, row.kind, row.value_hash)
+    ]
+
+
 def es_baja_del_titular(row: Suppression) -> bool:
     """Solo origen=operador se corrige. Sin origen, o cualquier otro valor, es del titular."""
     return (row.origen or "").strip().lower() != "operador"
@@ -344,7 +415,7 @@ def _store(
     Una baja nueva sobre una fila corregida o creada por el operador la reactiva
     y deja el origen del titular, para que no se pueda corregir.
     """
-    before = repo.find(kind, value)
+    before = repo.find(kind, value, lock=True)
     row = repo.add(kind, value, reason=reason, source=channel)
     if before is None:
         row.count = 1

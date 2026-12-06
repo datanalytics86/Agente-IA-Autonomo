@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import logging
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -39,7 +40,11 @@ from core.config import ENGINE_DIR, get_settings
 from core.hitl import needs_value_review
 from core.states import STATUSES, TRANSITIONS
 from core.states import transition as transition_lead
-from core.suppression import es_baja_del_titular, record_opt_out
+from core.suppression import (
+    motivo_impide_correccion,
+    record_opt_out,
+    relacion_impide_correccion,
+)
 from db.models import (
     Approval,
     Artifact,
@@ -77,6 +82,8 @@ from db.session import session_scope
 from integrations.email.base import build_transactional_email
 from integrations.hosting.base import copy_site, project_slug, resolve_sites_dir
 
+logger = logging.getLogger("api")
+_CANALES_TITULAR = frozenset({"telefono", "correo", "otro"})
 _RIGHTS = frozenset(
     {"acceso", "rectificacion", "supresion", "oposicion", "portabilidad", "bloqueo"}
 )
@@ -1173,6 +1180,9 @@ def add_suppression(
     *,
     origen: str | None = None,
     actor_email: str = "",
+    canal: str | None = None,
+    nota: str | None = None,
+    correo_origen: str | None = None,
 ) -> dict[str, str]:
     if kind not in CONTACT_KINDS:
         raise ApiError(422, "validation_error", "kind de supresión desconocido")
@@ -1187,8 +1197,18 @@ def add_suppression(
         if is_shared_host(value):
             raise ApiError(422, "validation_error", "el dominio es compartido")
     marca = _origen_de_alta(origen)
+    explicito = (origen or "").strip().lower()
+    canal_txt = (canal or "").strip().lower()
+    nota_txt = (nota or "").strip()
+    if explicito == "titular":
+        if canal_txt not in _CANALES_TITULAR:
+            raise ApiError(422, "validation_error", "el canal es obligatorio")
+        if not nota_txt:
+            raise ApiError(422, "validation_error", "la nota es obligatoria")
+    if (correo_origen or "").strip() and explicito != "titular":
+        raise ApiError(422, "validation_error", "el correo de origen es de un alta titular")
     repo = SuppressionRepository(session)
-    existing = repo.find(kind, value)
+    existing = repo.find(kind, value, lock=True)
     if existing is not None and existing.corrected_at is not None:
         existing.corrected_at = None
         existing.corrected_by = None
@@ -1216,14 +1236,64 @@ def add_suppression(
                 session,
                 suppression_id=existing.id,
                 actor_email=actor_email,
-                motive="alta titular",
-                evidence="",
+                motive=canal_txt or "alta titular",
+                evidence=nota_txt,
                 result="promoted",
             )
         return {"id": existing.id, "value_hash": existing.value_hash}
     row = repo.add(kind, value, reason=reason, source="admin")
     row.origen = marca
+    if explicito == "titular":
+        _auditar_correccion(
+            session,
+            suppression_id=row.id,
+            actor_email=actor_email,
+            motive=canal_txt,
+            evidence=nota_txt,
+            result="manual_titular",
+        )
+        if (correo_origen or "").strip():
+            _cerrar_otro_correo(
+                session, repo, correo_origen, value if kind == "email" else "", reason
+            )
     return {"id": row.id, "value_hash": row.value_hash}
+
+
+def _cerrar_otro_correo(
+    session: Session,
+    repo: SuppressionRepository,
+    correo_origen: str | None,
+    correo_alta: str,
+    reason: str,
+) -> None:
+    from core.suppression import normalize_email
+
+    correos = []
+    for crudo in (correo_origen, correo_alta):
+        email = normalize_email(crudo or "")
+        if email and "@" in email and email not in correos:
+            correos.append(email)
+    if correo_origen and "@" not in normalize_email(correo_origen):
+        raise ApiError(422, "validation_error", "correo de origen inválido")
+    for email in correos:
+        if correo_origen and email == normalize_email(correo_origen):
+            fila = repo.find("email", email, lock=True)
+            if fila is None:
+                fila = repo.add("email", email, reason=reason, source="admin")
+            fila.origen = "titular"
+            fila.corrected_at = None
+            fila.corrected_by = None
+            fila.reason = reason
+        for lead in session.scalars(select(Lead)).all():
+            if normalize_email(lead.contact_email or "") != email or not lead.place_id:
+                continue
+            lugar = repo.find("lead", lead.place_id, lock=True)
+            if lugar is None:
+                lugar = repo.add("lead", lead.place_id, reason=reason, source="admin")
+            lugar.origen = "titular"
+            lugar.corrected_at = None
+            lugar.corrected_by = None
+            lugar.reason = reason
 
 
 _ID_MAX = 64
@@ -1260,14 +1330,21 @@ def _auditar_rechazo(
     evidence: str,
 ) -> None:
     """Otra conexión: no arrastra writes pendientes de la petición."""
-    with session_scope() as otra:
-        _auditar_correccion(
-            otra,
-            suppression_id=suppression_id[:_ID_MAX],
-            actor_email=actor_email,
-            motive=motive,
-            evidence=evidence,
-            result="rejected",
+    try:
+        with session_scope() as otra:
+            _auditar_correccion(
+                otra,
+                suppression_id=suppression_id[:_ID_MAX],
+                actor_email=actor_email,
+                motive=motive,
+                evidence=evidence,
+                result="rejected",
+            )
+    except Exception as exc:
+        logger.error(
+            "auditoría de rechazo falló id=%s error=%s",
+            suppression_id[:_ID_MAX],
+            type(exc).__name__,
         )
 
 
@@ -1302,7 +1379,7 @@ def correct_suppression(
             evidence="",
         )
         raise ApiError(422, "validation_error", "el motivo es demasiado largo")
-    row = session.get(Suppression, row_id)
+    row = SuppressionRepository(session).get_for_update(row_id)
 
     def rechazar(status: int, code: str, message: str) -> NoReturn:
         session.rollback()
@@ -1318,10 +1395,16 @@ def correct_suppression(
         rechazar(404, "not_found", "supresión no encontrada")
     if not texto:
         rechazar(422, "validation_error", "la evidencia es obligatoria")
-    if es_baja_del_titular(row):
-        rechazar(422, "validation_error", "un opt-out del titular no se corrige")
+    if not motivo:
+        rechazar(422, "validation_error", "el motivo es obligatorio")
+    if (row.origen or "").strip().lower() != "operador":
+        rechazar(422, "validation_error", "solo se corrige un alta del operador")
     if row.corrected_at is not None:
         rechazar(422, "validation_error", "la supresión ya está corregida")
+    if motivo_impide_correccion(row.reason or ""):
+        rechazar(422, "validation_error", "el motivo es una baja del titular")
+    if relacion_impide_correccion(session, row):
+        rechazar(422, "validation_error", "no se puede ligar la fila sin una baja del titular")
     row.corrected_at = datetime.now(UTC)
     row.corrected_by = actor_email
     _auditar_correccion(

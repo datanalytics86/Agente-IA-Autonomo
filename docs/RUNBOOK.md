@@ -57,11 +57,27 @@ El camino que ya existe es la sesión del panel. En Configuración (`/config`), 
 
 ## Corrección de una supresión
 
-Ninguna fila de supresión se borra. `DELETE /api/compliance/suppression` responde 422 y deja la fila. `erase_personal_data` solo quita el texto de `detail`.
+Ninguna fila de supresión se borra. `DELETE /api/compliance/suppression` responde 422 y deja la fila. `erase_personal_data` solo quita el texto de `detail`. Ni ese borrado de detalle ni la retención L1 tocan `suppression_corrections`.
 
-Una corrección es un error del operador, no una baja del titular. La hace la sesión del panel (el usuario admin que ya existe; no hay otro rol). `POST /api/compliance/suppression/{id}/correction` con la cookie de sesión y `X-CSRF-Token`. El alta manual lleva `origen`: `operador` o `titular`. Si no viene, es del titular y no se corrige, aunque el motivo sea texto libre. Solo `origen=operador` es un error del operador. El cuerpo de la corrección es `{"motive": "error del operador", "evidence": "texto de la evidencia"}`. `evidence` no puede ir vacía. Una fila ya corregida que se vuelve a dar de alta queda activa y bloquea de nuevo. La fila queda con `corrected_at` y `corrected_by` y deja de bloquear. Cada intento, aceptado o rechazado, se inserta en `suppression_corrections`. No hay endpoint para editar ni borrar esa tabla. En Postgres un trigger rechaza `UPDATE` y `DELETE`.
+La corrección la hace la sesión del panel. `POST /api/compliance/suppression/{id}/correction` con la cookie de sesión y `X-CSRF-Token`. El cuerpo es `{"motive": "error del operador", "evidence": "texto de la evidencia"}`. Los dos textos son obligatorios. La fila se bloquea con `SELECT … FOR UPDATE` y se vuelve a leer. Solo se corrige si se cumplen las cuatro:
 
-Una baja del titular (respuesta, enlace `/api/public/baja` o `/u/{token}`, o reason `baja` / `opt-out`) no se corrige: el endpoint responde 422 y no cambia la fila. Si esa baja llega después, sobre una fila del operador o ya corregida, la fila vuelve a bloquear y queda como opt-out del titular.
+1. `origen` es exactamente `operador`. Si no viene en el alta, queda titular. Nadie lo cambia a operador. Una alta titular sobre una fila de operador lo sube a titular.
+2. El motivo guardado, en minúsculas y sin tildes, no contiene `baja`, `opt-out`, `opt out`, `opt_out`, `unsubscribe` ni `no contactar`. El texto libre no alcanza para tratarla como error del operador.
+3. Hay un lead ligado a ese email, dominio, teléfono o place_id, y ese lead no tiene un mensaje entrante ni el evento `baja solicitada`. Si no se puede ligar, no se corrige.
+4. El owner escribió motivo y evidencia.
+
+Si se acepta, quedan `corrected_at` y `corrected_by` y deja de bloquear. Si el identificador estaba mal, no se revierte: se agrega el correcto con otro `POST /api/compliance/suppression`. Una baja del titular (respuesta, `/api/public/baja` o `/u/{token}`) no se corrige. Si llega después, la fila vuelve a bloquear.
+
+Un alta con `origen=titular` pide `canal` (`telefono`, `correo` u `otro`) y una nota. Queda en la auditoría con resultado `manual_titular`. Si viene `correo_origen`, se cierran ese correo, el correo del alta y el `place_id` del lead, si existe. Eso no se revierte.
+
+Cada intento se inserta en `suppression_corrections`. No hay endpoint para editarla ni borrarla, y se guarda sin plazo. En Postgres un trigger rechaza `UPDATE`, `DELETE` y `TRUNCATE`. El downgrade falla si la tabla tiene filas. Si la auditoría de un rechazo no se puede escribir, la respuesta sigue siendo el 4xx y el log solo lleva el id y el tipo de error.
+
+La carrera entre corrección y baja se prueba en Postgres, no en el CI:
+
+```bash
+TEST_DATABASE_URL=postgresql+psycopg://USUARIO@127.0.0.1:5432/NOMBRE \
+  python -m pytest tests/test_suppression_carrera.py -q
+```
 
 ## Retención L1
 
