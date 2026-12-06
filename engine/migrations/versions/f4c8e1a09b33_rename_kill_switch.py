@@ -12,8 +12,6 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-from integrations.email.base import _as_bool
-
 revision: str = "f4c8e1a09b33"
 down_revision: str | None = "d7e2a91c4b08"
 branch_labels: str | Sequence[str] | None = None
@@ -21,13 +19,14 @@ depends_on: str | Sequence[str] | None = None
 
 
 def _booleano(value: object) -> bool:
+    """Solo el booleano JSON true arma. Texto, número y null quedan en false."""
     parsed = value
     if isinstance(value, str):
         try:
             parsed = json.loads(value)
         except json.JSONDecodeError:
             parsed = value
-    return _as_bool(parsed)
+    return parsed is True
 
 
 def _fila(clave: str) -> tuple[bool, object]:
