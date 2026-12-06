@@ -161,7 +161,7 @@ def _ports(world: World) -> Ports:
 
 
 def _bootstrap(session: Session, clock: FakeClock) -> None:
-    SettingsRepository(session).put("kill_switch", True, updated_by="simulacion")
+    SettingsRepository(session).put("sending_armed", True, updated_by="simulacion")
     DataRequestRepository(session).add(
         kind="acceso",
         requester_email="persona@ejemplo.cl",

@@ -297,7 +297,7 @@ class ProjectPublic(BaseModel):
 
 
 class SettingsOut(BaseModel):
-    kill_switch: bool
+    sending_armed: bool
     app_mode: str
     quotas: dict[str, Any]
     prices: dict[str, Any]
@@ -307,7 +307,7 @@ class SettingsOut(BaseModel):
 class SettingsIn(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    kill_switch: bool
+    sending_armed: bool
     app_mode: str | None = None
     quotas: dict[str, Any] | None = None
     prices: dict[str, Any] | None = None

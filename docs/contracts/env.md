@@ -2,7 +2,7 @@
 
 Archivo canónico: `/.env.example`. `engine/.env.example` es una copia idéntica porque el CLI histórico carga `engine/.env`. `core/config.py` (pydantic-settings) lee, en orden, `engine/.env` y el `.env` de la raíz. Las variables de proceso ganan.
 
-Todo umbral vive aquí y puede taparse en runtime con `settings_kv` (kill switch, cuotas, precios, tasa HITL por canal). El código no hardcodea estos números.
+Todo umbral vive aquí y puede taparse en runtime con `settings_kv` (sending_armed, cuotas, precios, tasa HITL por canal). El código no hardcodea estos números.
 
 `APP_MODE=demo`, `DRY_RUN=true` y `OUTREACH_ENABLED=false` son el default. Sin credenciales el proceso arranca igual.
 

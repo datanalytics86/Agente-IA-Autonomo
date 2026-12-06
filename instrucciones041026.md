@@ -129,7 +129,7 @@ Cada hallazgo se convierte en tarea de `docs/PROGRESS.md` y, cuando aplique, en 
 | H22 | `src/store/useAgencyStore.ts:297-318` | `approveLead` pasa `revision → enviado` sin Checker | Alta |
 | H23 | `src/store/useAgencyStore.ts:230` | `runPitchBatch` registra «pitches aprobados por Checker» sin chequear nada | Media |
 | H24 | `src/lib/mock.ts` | Todo es mock; categorías con mayúscula («Salud») vs slugs del motor («salud»); camelCase vs snake_case | Alta |
-| H25 | `src/components/AppShell.tsx` | El switch Online/Offline es solo visual; no existe kill switch real | Alta |
+| H25 | `src/components/AppShell.tsx` | El switch Online/Offline es solo visual; no existe sending_armed real | Alta |
 | H26 | `src/components/KpiGrid.tsx` | «Costo API» y «Tokens hoy» son números inventados | Media |
 | H27 | (global) | Sin autenticación: si se publica, cualquiera aprueba deals | Crítica (para deploy) |
 
@@ -174,7 +174,7 @@ Cada hallazgo se convierte en tarea de `docs/PROGRESS.md` y, cuando aplique, en 
 1. **Auditoría total:** toda acción queda en la tabla `events`; todo cambio de estado pasa por **una sola función** (`transition()`).
 2. **Idempotencia:** cada job se puede re-ejecutar sin duplicar envíos, cobros ni artefactos (claves de idempotencia, `UNIQUE` en IDs de proveedor, locks por fila).
 3. **Seguro por defecto:** `APP_MODE=demo`, `DRY_RUN=true`, `OUTREACH_ENABLED=false`.
-4. **Triple candado para envíos reales:** `APP_MODE=prod` **y** `OUTREACH_ENABLED=true` **y** kill switch encendido en el dashboard (**y** credenciales del canal). Si falta cualquiera, el adaptador registra «envío bloqueado» y no toca la red.
+4. **Triple candado para envíos reales:** `APP_MODE=prod` **y** `OUTREACH_ENABLED=true` **y** sending_armed encendido en el dashboard (**y** credenciales del canal). Si falta cualquiera, el adaptador registra «envío bloqueado» y no toca la red.
 5. **El LLM propone, las reglas deciden.** Ninguna salida del LLM ejecuta acciones fuera de un esquema pydantic validado y de una lista blanca de acciones.
 6. **Datos de terceros = no confiables.** Sitios web scrapeados y mensajes entrantes se pasan al LLM delimitados como datos, nunca como instrucciones (anti prompt-injection), y su salida pasa por el Checker.
 7. **Escalamiento gradual:** modo sombra → semi-automático con cupos bajos → automático (ver §13.3).
@@ -287,7 +287,7 @@ Agente-IA-Autonomo/
 | **A1** | Núcleo y Datos | Config, dominio, máquina de estados, BD, migraciones, repositorios, migración JSON→BD | `engine/core/`, `engine/db/`, `engine/migrations/` |
 | **A2** | API | FastAPI, auth, routers, webhooks, SSE, OpenAPI | `engine/api/` |
 | **A3** | Agentes IA | Cliente LLM, prompts v2, los 11 agentes, auditor web, video | `engine/agents/`, `engine/prompts/`, `engine/templates/`, `engine/integrations/{llm,places,pagespeed,video}/` |
-| **A4** | Automatización | Worker, jobs, cuotas, cadencias, kill switch, guardias HITL, simulación | `engine/worker/`, `engine/simulation/` |
+| **A4** | Automatización | Worker, jobs, cuotas, cadencias, sending_armed, guardias HITL, simulación | `engine/worker/`, `engine/simulation/` |
 | **A5** | Canales y Pagos | Email (2 canales), IMAP inbound, Cal.com/Calendly, Mercado Pago, Meta/WhatsApp, hosting y dominios | `engine/integrations/{email,booking,payments,meta,hosting,storage}/` |
 | **A6** | Dashboard | `apps/web` conectado a la API, nuevas vistas, login | `apps/web/` |
 | **A7** | Sitio público | `apps/site` (Astro): páginas, formularios, checkout, portal de cliente, SEO | `apps/site/` |
@@ -356,10 +356,10 @@ Cada agente escribe los tests de su propio código; A9 provee el harness y los e
 - [ ] **F2-03** Endpoints admin de §8.3 y SSE de eventos.
 - [ ] **F2-04** `--mode export-openapi` → `docs/contracts/openapi.yaml`; agrega a CI el job openapi-diff, que falla si el contrato commiteado difiere del generado.
 - [ ] **F2-05** Dashboard: login, cliente tipado (`openapi-typescript`), TanStack Query; reemplazar el store mock (H24); `mock.ts` queda solo como fixture de tests. Configura vitest, agrega el script `npm test` y su paso en el job web de CI.
-- [ ] **F2-06** Corregir H21 (ingresos **solo** desde `payments`), H22 (aprobar → vuelve a la etapa pausada y **pasa por el Checker**), H23, H25 (kill switch real vía `/api/settings`), H26 (costos y tokens reales desde `llm_calls`).
+- [ ] **F2-06** Corregir H21 (ingresos **solo** desde `payments`), H22 (aprobar → vuelve a la etapa pausada y **pasa por el Checker**), H23, H25 (sending_armed real vía `/api/settings`), H26 (costos y tokens reales desde `llm_calls`).
 - [ ] **F2-07** Vistas nuevas (§8.7).
 
-*Aceptación:* con `--mode seed`, el dashboard muestra datos reales de la API; aprobar un HITL dispara el Checker; apagar el kill switch detiene todo envío en el siguiente tick del worker.
+*Aceptación:* con `--mode seed`, el dashboard muestra datos reales de la API; aprobar un HITL dispara el Checker; apagar el sending_armed detiene todo envío en el siguiente tick del worker.
 
 ### F3 — Agentes reales (A3, A5)
 
@@ -437,7 +437,7 @@ Cada agente escribe los tests de su propio código; A9 provee el harness y los e
 | `llm_calls` | id, agent, model, prompt_name, prompt_version, tokens_in, tokens_out, cost_usd, latency_ms, ok, error, lead_id, ts |
 | `job_runs` | id, job, started_at, finished_at, status, processed, error |
 | `events` | id, ts, agent, level, message, lead_id, meta (JSON) — reemplaza `logs.json`, sin tope; retención configurable |
-| `settings_kv` | key, value (JSON), updated_by, updated_at — kill switch, cuotas, umbrales y precios editables en runtime |
+| `settings_kv` | key, value (JSON), updated_by, updated_at — sending_armed, cuotas, umbrales y precios editables en runtime |
 | `users` | id, email, password_hash, last_login_at |
 
 ### 8.2 Máquina de estados v2
@@ -512,7 +512,7 @@ Un cliente que ya pagó y pide no recibir marketing queda en supresión de marke
 - `GET /api/events`, `GET /api/events/stream` (SSE)
 - `GET /api/metrics` (KPIs, serie diaria, embudo, costos LLM, tasa de respuesta por canal)
 - `GET /api/orders`, `GET /api/projects`, `PATCH /api/projects/{id}`
-- `GET|PUT /api/settings` (kill switch, cuotas, umbrales, precios)
+- `GET|PUT /api/settings` (sending_armed, cuotas, umbrales, precios)
 - `GET|POST|DELETE /api/compliance/suppression`, `GET|PATCH /api/compliance/data-requests`
 - `GET /api/meta/categories`, `GET /api/meta/statuses`
 
@@ -611,7 +611,7 @@ Un cliente que ya pagó y pide no recibir marketing queda en supresión de marke
 
 Todos los jobs registran `job_runs`, usan reintentos con backoff y envían a dead-letter (approval `error_sistema`) tras `JOB_MAX_RETRIES` (3).
 
-**Kill switch:** bloquea **solo operaciones salientes** (envíos de outreach, seguimientos, auto-respuestas de Mobile, propuestas y mensajes de postventa), verificado en el job **y** en el adaptador de envío. Los jobs de entrada y compliance **siempre corren**, con el switch apagado o encendido: `inbound_poll`, procesamiento de opt-out, `response_rate_guard`, `data_requests_watch`, `data_retention`, `demo_expiry` y `metrics_rollup`. Antes de cada envío, `outreach_send` y `followups` procesan el inbound pendiente y vuelven a consultar la supresión, para que una respuesta o baja recibida durante la pausa nunca quede detrás de un seguimiento.
+**sending_armed:** bloquea **solo operaciones salientes** (envíos de outreach, seguimientos, auto-respuestas de Mobile, propuestas y mensajes de postventa), verificado en el job **y** en el adaptador de envío. Los jobs de entrada y compliance **siempre corren**, con el switch apagado o encendido: `inbound_poll`, procesamiento de opt-out, `response_rate_guard`, `data_requests_watch`, `data_retention`, `demo_expiry` y `metrics_rollup`. Antes de cada envío, `outreach_send` y `followups` procesan el inbound pendiente y vuelven a consultar la supresión, para que una respuesta o baja recibida durante la pausa nunca quede detrás de un seguimiento.
 
 ### 8.6 Sitio público (`apps/site`, Astro)
 
@@ -639,7 +639,7 @@ SEO: sitemap, `robots.txt` (bloquea `/demo`, `/proyecto`, `/u`), Open Graph, JSO
 - **Agentes:** estado real, último run, errores, ejecutar manualmente.
 - **Logs:** `events` con filtros y streaming.
 - **Compliance:** lista de supresión, solicitudes de derechos con vencimiento.
-- **Config:** settings editables + **kill switch real** + modo (demo/prod) visible y no editable desde la UI.
+- **Config:** settings editables + **sending_armed real** + modo (demo/prod) visible y no editable desde la UI.
 
 Conserva el diseño actual (tema oscuro, acento `#2dd4bf`, Lucide, Sonner) y la usabilidad móvil a ~390 px.
 
@@ -705,7 +705,7 @@ Genera `docs/simulacion/reporte_<fecha>.md` con el embudo completo y estas **ase
 - [ ] 0 envíos fuera de ventana horaria o en feriado.
 - [ ] 0 envíos automáticos por Instagram, LinkedIn o WhatsApp en frío.
 - [ ] 0 excesos de cupo diario o por dominio.
-- [ ] 0 secuencias que continúan tras respuesta, rebote o baja (incluida una baja recibida mientras el kill switch estaba apagado).
+- [ ] 0 secuencias que continúan tras respuesta, rebote o baja (incluida una baja recibida mientras el sending_armed estaba apagado).
 - [ ] 0 llamadas de red reales (`DRY_RUN`): verificado con `respx`/socket bloqueado.
 - [ ] 0 acciones derivadas de instrucciones inyectadas en mensajes o sitios.
 - [ ] El lead de alto valor terminó en `revision` y nunca recibió envío automático.
@@ -720,7 +720,7 @@ En CI corre una versión corta (`--days 3`).
 ## 11. Calidad y CI
 
 - **Python:** `ruff check`, `ruff format --check`, `mypy` (strict en `core/`, `db/`, `worker/`), `pytest` con cobertura ≥ 80 % en `core/`, `agents/` y `worker/`. Sin red en tests (`respx` + bloqueo de sockets).
-- **Tests de guardrails obligatorios:** Pitcher nunca envía sin aprobación; con el kill switch apagado no sale ningún mensaje pero el inbound y los opt-out se siguen procesando; `POST /u/{token}` funciona sin Turnstile y suprime al destinatario; alto valor → HITL; supresión bloquea todo canal; opt-out determinista (STOP, BAJA, «no me escriban», variantes con mayúsculas y tildes); IG/LinkedIn nunca se envían automáticamente; `DRY_RUN` no abre sockets; webhooks con firma inválida → 401; pagos duplicados no duplican órdenes; landings demo con `noindex` y banner; ninguna asignación `.status =` fuera de `core/`.
+- **Tests de guardrails obligatorios:** Pitcher nunca envía sin aprobación; con el sending_armed apagado no sale ningún mensaje pero el inbound y los opt-out se siguen procesando; `POST /u/{token}` funciona sin Turnstile y suprime al destinatario; alto valor → HITL; supresión bloquea todo canal; opt-out determinista (STOP, BAJA, «no me escriban», variantes con mayúsculas y tildes); IG/LinkedIn nunca se envían automáticamente; `DRY_RUN` no abre sockets; webhooks con firma inválida → 401; pagos duplicados no duplican órdenes; landings demo con `noindex` y banner; ninguna asignación `.status =` fuera de `core/`.
 - **Web y sitio:** `oxlint`, `tsc`, `vitest` (store/hooks/componentes clave), Playwright e2e (login → aprobar HITL; flujo completo de §F4), axe en páginas principales.
 - **CI** (`.github/workflows/ci.yml`), estado final: jobs paralelos engine · web · site · openapi-diff · simulación corta · build Docker, con caché de pip/npm. Cada job entra en la fase que crea lo que valida (ver F1-11).
 

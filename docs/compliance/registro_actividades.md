@@ -16,7 +16,7 @@ Dejar por escrito qué datos se quieren tratar, con qué finalidad, por cuánto 
 
 - Minimización: solo datos de negocio públicos y necesarios para ofrecer una landing. No se compran listas ni se adivinan correos (`nombre@dominio`).
 - Cada correo de contacto que entre al lead debe poder mostrar de dónde salió (`contact_email_source_url`). Teléfono, Instagram y LinkedIn todavía no tienen columna propia de procedencia: es una brecha, no una licencia para omitirla.
-- La prospección automática permanece apagada. Default: `DRY_RUN=true`, `OUTREACH_ENABLED=false`. Según ADR-005, `kill_switch=true` significa envío armado y el default `false` lo deja detenido. Además harían falta `APP_MODE=prod` y la credencial del canal. Este registro no enciende nada de eso.
+- La prospección automática permanece apagada. Default: `DRY_RUN=true`, `OUTREACH_ENABLED=false`. Según ADR-005, `sending_armed=true` significa envío armado y el default `false` lo deja detenido. Además harían falta `APP_MODE=prod` y la credencial del canal. Este registro no enciende nada de eso.
 - Inbound (diagnóstico gratis, formularios, WhatsApp iniciado por la persona) solo con consentimiento explícito y versión del texto.
 - Opt-out determinista, antes de cualquier modelo: STOP, BAJA, «no me escriban», «no me escribas», «déjame de escribir», «no me contacten», unsubscribe y remove me, con o sin tildes, mayúsculas, espacios duros o caracteres invisibles.
 - La baja se guarda como supresión global (correo, dominio, teléfono, Instagram, LinkedIn). El hash se conserva aunque el prospecto se anonimice, para no volver a escribirle.
@@ -128,7 +128,7 @@ El `place_id` se puede guardar de forma persistente según la práctica conocida
 
 Hechas en este módulo: normalización, hash SHA-256, opt-out determinista, rechazo si no hay identidad de la agencia, y las reglas de la capa 1 sin red y sin envío.
 
-Diseñadas en otros componentes, todavía no auditadas: cifrado en tránsito, clave de admin con argon2, `DRY_RUN` sin sockets, kill switch, cupos, ventana horaria, feriados de Chile, un correo por dominio al día, sin pixel de seguimiento, headers RFC 8058 en el envío, token de la demo, `noindex`, y separación entre correo de outreach y correo transaccional.
+Diseñadas en otros componentes, todavía no auditadas: cifrado en tránsito, clave de admin con argon2, `DRY_RUN` sin sockets, sending_armed, cupos, ventana horaria, feriados de Chile, un correo por dominio al día, sin pixel de seguimiento, headers RFC 8058 en el envío, token de la demo, `noindex`, y separación entre correo de outreach y correo transaccional.
 
 No es una medida de esta capa: filtrar RUT, datos de salud de pacientes o datos de menores dentro del cuerpo del mensaje. El producto no está dirigido a menores ni a datos clínicos. Si el sitio del prospecto los muestra, no se copian al pitch. Falta un detector; queda como pregunta legal y como ítem de la auditoría.
 

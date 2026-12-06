@@ -5,29 +5,29 @@ import { errorMessage } from '../api/http'
 import {
   fetchSettings,
   isArmed,
-  killSwitchLabel,
-  putKillSwitch,
+  sendingArmedLabel,
+  putSendingArmed,
   SENDS_STOPPED_LABEL,
   settingsWithOnline,
 } from '../api/settings'
 import type { Settings } from '../api/types'
 import { cn } from '../lib/cn'
 
-export function KillSwitchButton({ variant = 'button' }: { variant?: 'button' | 'pill' }) {
+export function SendingArmedButton({ variant = 'button' }: { variant?: 'button' | 'pill' }) {
   const queryClient = useQueryClient()
   const settings = useQuery({ queryKey: ['settings'], queryFn: fetchSettings })
   const mutation = useMutation({
     mutationFn: (online: boolean) => {
       const current = queryClient.getQueryData<Settings>(['settings']) ?? settings.data
       if (!current) throw new Error('No hay settings para actualizar')
-      return putKillSwitch(online, current)
+      return putSendingArmed(online, current)
     },
     onSuccess: async (_data, online) => {
       queryClient.setQueryData<Settings>(['settings'], (current) =>
         current ? settingsWithOnline(current, online) : current,
       )
       await queryClient.invalidateQueries({ queryKey: ['settings'] })
-      toast.success(online ? 'Kill switch armado' : SENDS_STOPPED_LABEL)
+      toast.success(online ? 'Envíos armados' : SENDS_STOPPED_LABEL)
     },
     onError: (error) => {
       toast.error(errorMessage(error))
@@ -39,7 +39,7 @@ export function KillSwitchButton({ variant = 'button' }: { variant?: 'button' | 
     ? '…'
     : settings.isError
       ? 'sin estado'
-      : killSwitchLabel(settings.data ?? null)
+      : sendingArmedLabel(settings.data ?? null)
   const disabled = !settings.data || mutation.isPending
 
   const className =

@@ -200,7 +200,25 @@ def test_borrador_pasa_el_checker(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.approved, result.reasons
 
 
-def test_kill_switch_no_envia(session: Session) -> None:
+def test_default_no_envia_y_sending_armed_si(session: Session) -> None:
+    lead = _lead(
+        session,
+        business="Estudio Armed",
+        contact_email="armed@estudio.cl",
+        place_id="place-armed",
+    )
+    _queued(session, lead)
+    moment = datetime(2026, 3, 3, 10, 0, tzinfo=TZ)
+    stopped = MemoryOutreach()
+    assert execute("outreach_send", job_outreach, _ctx(session, moment, stopped)) == 0
+    assert stopped.sent == []
+    SettingsRepository(session).put("sending_armed", True, updated_by="test")
+    armed = MemoryOutreach()
+    assert execute("outreach_send", job_outreach, _ctx(session, moment, armed)) == 1
+    assert armed.sent == ["armed@estudio.cl"]
+
+
+def test_sending_armed_no_envia(session: Session) -> None:
     lead = _lead(session)
     _queued(session, lead)
     ctx = _ctx(session, datetime(2026, 3, 3, 14, 0, tzinfo=TZ), MemoryOutreach())
@@ -214,7 +232,7 @@ def test_kill_switch_no_envia(session: Session) -> None:
 def test_organismo_publico_en_cola_no_se_envia(session: Session) -> None:
     from db.models import Suppression
 
-    SettingsRepository(session).put("kill_switch", True, updated_by="test")
+    SettingsRepository(session).put("sending_armed", True, updated_by="test")
     gob = _lead(
         session,
         business="Municipalidad",
@@ -245,8 +263,31 @@ def test_organismo_publico_en_cola_no_se_envia(session: Session) -> None:
     assert box.sent == ["persona@estudio-envio.cl"]
     assert MessageRepository(session).list(lead_id=gob.id)[0].status == "blocked"
     assert MessageRepository(session).list(lead_id=pjud.id)[0].status == "blocked"
-    assert LeadRepository(session).get(gob.id).status == "pitch_listo"  # type: ignore[union-attr]
+    assert LeadRepository(session).get(gob.id).status == "perdido"  # type: ignore[union-attr]
+    assert LeadRepository(session).get(pjud.id).status == "perdido"  # type: ignore[union-attr]
+    assert LeadRepository(session).get(normal.id).status == "enviado"  # type: ignore[union-attr]
     assert list(session.scalars(select(Suppression))) == []
+
+
+def test_organismo_enviado_sigue_enviado_y_el_mensaje_queda_blocked(session: Session) -> None:
+    SettingsRepository(session).put("sending_armed", True, updated_by="test")
+    lead = _lead(
+        session,
+        status="enviado",
+        business="Municipalidad Enviada",
+        contact_email="alcalde@enviada.gob.cl",
+        website_url="https://enviada.gob.cl",
+        place_id="place-envio-ya",
+    )
+    _queued(session, lead, scheduled_at=datetime(2026, 3, 3, 12, 0, tzinfo=UTC))
+    box = MemoryOutreach()
+    ctx = _ctx(session, datetime(2026, 3, 3, 10, 0, tzinfo=TZ), box)
+    assert job_outreach(ctx) == 0
+    assert box.sent == []
+    stored = LeadRepository(session).get(lead.id)
+    assert stored is not None
+    assert stored.status == "enviado"
+    assert MessageRepository(session).list(lead_id=lead.id)[0].status == "blocked"
 
 
 def test_el_sitio_mail_no_deja_fila_con_prefijo(session: Session) -> None:
@@ -283,7 +324,7 @@ def test_email_suprimido_no_recibe_mas(session: Session) -> None:
 
 
 def test_envio_dentro_de_ventana_marca_enviado(session: Session) -> None:
-    SettingsRepository(session).put("kill_switch", True, updated_by="test")
+    SettingsRepository(session).put("sending_armed", True, updated_by="test")
     lead = _lead(session)
     _queued(session, lead)
     box = MemoryOutreach()

@@ -22,7 +22,7 @@ import { errorMessage } from '../api/http'
 import { fetchSettings, SENDS_STOPPED_LABEL, sendsStopped } from '../api/settings'
 import { cn } from '../lib/cn'
 import { useUiStore } from '../store/useUiStore'
-import { KillSwitchButton } from './KillSwitchButton'
+import { SendingArmedButton } from './SendingArmedButton'
 
 const NAV = [
   { to: '/', label: 'Panel', icon: LayoutDashboard },
@@ -63,7 +63,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </p>
           </div>
         </div>
-        <KillSwitchButton variant="pill" />
+        <SendingArmedButton variant="pill" />
       </header>
 
       {open && (
@@ -89,7 +89,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="min-h-0 flex-1 overflow-y-auto">
               <NavList pathname={pathname} onNavigate={() => setOpen(false)} />
             </div>
-            <KillSwitchButton />
+            <SendingArmedButton />
             <LogoutButton />
           </aside>
         </div>
@@ -101,7 +101,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="mt-6 min-h-0 flex-1 overflow-y-auto">
             <NavList pathname={pathname} />
           </div>
-          <KillSwitchButton />
+          <SendingArmedButton />
           <LogoutButton />
         </aside>
 
@@ -112,7 +112,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </p>
           )}
           {settings.isError && (
-            <p className="mb-4 text-sm text-rose-300">No se pudo leer el kill switch.</p>
+            <p className="mb-4 text-sm text-rose-300">No se pudo leer sending_armed.</p>
           )}
           {children}
         </main>

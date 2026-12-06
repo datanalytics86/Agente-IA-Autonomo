@@ -1,4 +1,4 @@
-"""Envoltura de jobs: job_runs, kill switch, reintentos y dead-letter."""
+"""Envoltura de jobs: job_runs, sending_armed, reintentos y dead-letter."""
 
 from __future__ import annotations
 
@@ -40,13 +40,13 @@ def execute(
         mark_job_running(run)
         session.flush()
     attempts = max(1, get_settings().job_max_retries)
-    kill = SettingsRepository(session).get("kill_switch", False) is True
-    ctx.allow_send = kill if name in SENDING_JOBS else True
-    if name in SENDING_JOBS and not kill:
+    armed = SettingsRepository(session).get("sending_armed", False) is True
+    ctx.allow_send = armed if name in SENDING_JOBS else True
+    if name in SENDING_JOBS and not armed:
         EventRepository(session).append(
             agent=name,
             level="info",
-            message="kill switch detenido; no se envía",
+            message="sending_armed detenido; no se envía",
             ts=ctx.clock.now(),
         )
 

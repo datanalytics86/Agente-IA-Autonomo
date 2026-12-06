@@ -77,12 +77,12 @@ def outreach_has_credential(settings: Settings) -> bool:
 def outreach_block_reason(
     settings: Settings,
     *,
-    kill_switch: bool,
+    sending_armed: bool,
     credential: bool,
 ) -> str | None:
     """None solo si DRY_RUN está apagado y el cuádruple candado está cerrado a favor del envío.
 
-    El cuádruple es APP_MODE=prod, OUTREACH_ENABLED, kill_switch armado y credencial.
+    El cuádruple es APP_MODE=prod, OUTREACH_ENABLED, sending_armed armado y credencial.
     DRY_RUN es un candado extra: con true no hay socket aunque los otros cuatro pasen.
     """
     if settings.dry_run:
@@ -91,8 +91,8 @@ def outreach_block_reason(
         return "app_mode"
     if not settings.outreach_enabled:
         return "outreach_disabled"
-    if not kill_switch:
-        return "kill_switch"
+    if not sending_armed:
+        return "sending_armed"
     if not credential:
         return "credential"
     return None
@@ -118,7 +118,7 @@ def is_system_mail(headers: Mapping[str, str], kind: str) -> bool:
     return raw in SYSTEM_KINDS
 
 
-def resolve_kill_switch(session: Session | None, explicit: bool | None) -> bool:
+def resolve_sending_armed(session: Session | None, explicit: bool | None) -> bool:
     """Sin sesión ni valor explícito el interruptor sigue detenido (default false)."""
     if explicit is not None:
         return explicit
@@ -126,7 +126,7 @@ def resolve_kill_switch(session: Session | None, explicit: bool | None) -> bool:
         return False
     from db.repositories import SettingsRepository
 
-    return _as_bool(SettingsRepository(session).get("kill_switch", False))
+    return _as_bool(SettingsRepository(session).get("sending_armed", False))
 
 
 def resolve_suppression(
@@ -167,20 +167,20 @@ def build_transactional_email(settings: Settings) -> TransactionalEmail:
 def build_outreach_email(
     settings: Settings,
     *,
-    kill_switch: bool | None = None,
+    sending_armed: bool | None = None,
     session: Session | None = None,
     suppressed: Callable[[str], bool] | None = None,
     transport: object | None = None,
 ) -> OutreachEmail:
     from integrations.email.outreach import FakeOutreach, SmtpOutreach
 
-    armed = resolve_kill_switch(session, kill_switch)
+    armed = resolve_sending_armed(session, sending_armed)
     check = resolve_suppression(session, suppressed)
     if _use_fake(settings, credential=outreach_has_credential(settings)):
-        return FakeOutreach(settings, kill_switch=armed, suppressed=check)
+        return FakeOutreach(settings, sending_armed=armed, suppressed=check)
     return SmtpOutreach(
         settings,
-        kill_switch=armed,
+        sending_armed=armed,
         suppressed=check,
         transport=transport,  # type: ignore[arg-type]
     )

@@ -2111,7 +2111,7 @@ export interface components {
             preview_url?: string | null;
         };
         Settings: {
-            kill_switch: boolean;
+            sending_armed: boolean;
             readonly app_mode: string;
             quotas?: {
                 [key: string]: unknown;

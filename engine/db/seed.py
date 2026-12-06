@@ -1,4 +1,4 @@
-"""Siembra el kill switch detenido. Una segunda corrida no lo duplica ni lo pisa."""
+"""Siembra sending_armed detenido. Una segunda corrida no lo duplica ni lo pisa."""
 
 from __future__ import annotations
 
@@ -11,12 +11,12 @@ def main() -> int:
     create_all()
     try:
         with session_scope() as session:
-            current = session.get(Setting, "kill_switch")
+            current = session.get(Setting, "sending_armed")
             if current is None:
-                SettingsRepository(session).put("kill_switch", False, updated_by="seed")
-                print("seed: kill_switch=false")
+                SettingsRepository(session).put("sending_armed", False, updated_by="seed")
+                print("seed: sending_armed=false")
             else:
-                print("seed: kill_switch ya existe")
+                print("seed: sending_armed ya existe")
     finally:
         reset_engine()
     return 0

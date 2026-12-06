@@ -5,4 +5,4 @@ set -euo pipefail
 
 bash infra/scripts/restore-check.sh | tee /tmp/restore.out
 grep -qx ok /tmp/restore.out
-test "$(psql -At -c "SELECT value::text FROM settings_kv WHERE key='kill_switch'")" = "false"
+test "$(psql -At -c "SELECT value::text FROM settings_kv WHERE key='sending_armed'")" = "false"

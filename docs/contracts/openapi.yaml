@@ -2039,9 +2039,9 @@
       "title": "ReplyIn"
     "SettingsIn":
       "properties":
-        "kill_switch":
+        "sending_armed":
           "type": "boolean"
-          "title": "Kill Switch"
+          "title": "Sending armed"
         "app_mode":
           "anyOf":
             -
@@ -2076,13 +2076,13 @@
           "title": "Hitl Response Rate By Channel"
       "type": "object"
       "required":
-        - "kill_switch"
+        - "sending_armed"
       "title": "SettingsIn"
     "SettingsOut":
       "properties":
-        "kill_switch":
+        "sending_armed":
           "type": "boolean"
-          "title": "Kill Switch"
+          "title": "Sending armed"
         "app_mode":
           "type": "string"
           "title": "App Mode"
@@ -2100,7 +2100,7 @@
           "title": "Hitl Response Rate By Channel"
       "type": "object"
       "required":
-        - "kill_switch"
+        - "sending_armed"
         - "app_mode"
         - "quotas"
         - "prices"

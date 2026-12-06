@@ -30,7 +30,7 @@ Leído de `package.json`:
 | `/proyectos` | Entrega y pedidos. El ingreso del mes está en el panel |
 | `/logs` | Eventos del motor |
 | `/compliance` | Supresión por hash y solicitudes de derechos. Sin el valor en claro |
-| `/config` | Ajustes. El kill switch se guarda. El modo demo o prod no se edita aquí |
+| `/config` | Ajustes. sending_armed se guarda. El modo demo o prod no se edita aquí |
 
 `src/lib/mock.ts` lo importa un test (`src/api/metrics.test.ts`). Ninguna pantalla lo importa.
 

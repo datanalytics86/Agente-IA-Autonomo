@@ -15,7 +15,7 @@ La cola `state/queue.json` ya no se crea. El umbral de alto valor sale de `hitl_
 - `apps/site/`: Astro. Marca DEEP PRO CONSULTORES SpA. Razón social DEEP PRO BUSINESS SOLUTIONS SpA, RUT 77.923.111-9. El correo de privacidad es nicolas.andrade@deeppro.cl.
 - `infra/`: Dockerfile del motor, Compose y Caddy. En esta máquina no hay binario `docker`, así que ese stack no se levantó.
 
-Demo sin credenciales: `APP_MODE=demo`, `DRY_RUN=true`, `OUTREACH_ENABLED=false`, kill switch en falso. No hay envío real, ni cobro real, ni DM automático de Instagram o LinkedIn. Esos dos canales quedan en `manual_pending`.
+Demo sin credenciales: `APP_MODE=demo`, `DRY_RUN=true`, `OUTREACH_ENABLED=false`, sending_armed en falso. No hay envío real, ni cobro real, ni DM automático de Instagram o LinkedIn. Esos dos canales quedan en `manual_pending`.
 
 ## Cómo correr
 
@@ -219,7 +219,7 @@ Están el README de la raíz, `apps/web/README.md`, `docs/RUNBOOK.md`, `docs/GO_
 | H22 | `4a17816` | `test_aprobar_hitl_vuelve_a_paused_from` |
 | H23 | `f96f839` | `test_editar_deja_el_mensaje_en_checking` |
 | H24 | `4a17816` | el panel lee la API; `mock.ts` solo lo importa un test |
-| H25 | `f96f839` | `test_kill_switch_persiste_y_app_mode_es_de_solo_lectura` |
+| H25 | `f96f839` | `test_sending_armed_persiste_y_app_mode_es_de_solo_lectura` |
 | H26 | `4a17816` | métricas desde la base, incluido el gasto LLM |
 | H27 | `80f5188` | `test_login_cookie_y_csrf` |
 | H28 | `4ae5920` | el README no trae rutas de `T14 Gen 2` |

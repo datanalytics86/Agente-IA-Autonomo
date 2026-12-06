@@ -103,7 +103,7 @@ def _boom(*_args: object, **_kwargs: object) -> None:
         ({"dry_run": True}, True, "dry_run"),
         ({"app_mode": "demo", "dry_run": False}, True, "app_mode"),
         ({"outreach_enabled": False}, True, "outreach_disabled"),
-        ({}, False, "kill_switch"),
+        ({}, False, "sending_armed"),
         ({"outreach_smtp_password": ""}, True, "credential"),
     ],
 )
@@ -117,7 +117,7 @@ def test_candado_no_abre_smtp(
 ) -> None:
     monkeypatch.setattr(smtplib, "SMTP", _boom)
     monkeypatch.setattr("integrations.email.outreach.smtplib.SMTP", _boom)
-    mailer = factory(_settings(**overrides), kill_switch=kill)
+    mailer = factory(_settings(**overrides), sending_armed=kill)
     result = mailer.send("m1", "info@negocio.cl", "Hola", "Hola", _HTML)
     assert result.status == "blocked"
     assert result.reason == reason
@@ -133,8 +133,8 @@ def test_dry_run_outreach_no_llama_respx(
     route = respx_mock.route().respond(200, json={"id": "no"})
     monkeypatch.setattr("integrations.email.outreach.smtplib.SMTP", _boom)
     settings = _settings(dry_run=True)
-    fake = build_outreach_email(settings, kill_switch=True)
-    real = SmtpOutreach(settings, kill_switch=True)
+    fake = build_outreach_email(settings, sending_armed=True)
+    real = SmtpOutreach(settings, sending_armed=True)
     assert isinstance(fake, FakeOutreach)
     assert fake.send("m1", "info@negocio.cl", "Hola", "Hola", _HTML).status == "blocked"
     assert real.send("m1", "info@negocio.cl", "Hola", "Hola", _HTML).status == "blocked"
@@ -148,7 +148,7 @@ def test_list_unsubscribe_firma_el_lead(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("APP_MODE", "prod")
     monkeypatch.setenv("SECRET_KEY", "x" * 32)
     reset_settings()
-    fake = FakeOutreach(_settings(secret_key="x" * 32), kill_switch=True)
+    fake = FakeOutreach(_settings(secret_key="x" * 32), sending_armed=True)
     assert (
         fake.send(
             "m1",
@@ -168,13 +168,13 @@ def test_list_unsubscribe_firma_el_lead(monkeypatch: pytest.MonkeyPatch) -> None
 def test_outreach_arma_baja_sin_pixel(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("integrations.email.outreach.smtplib.SMTP", _boom)
     grab = _Grab()
-    real = SmtpOutreach(_settings(), kill_switch=True, transport=grab)
+    real = SmtpOutreach(_settings(), sending_armed=True, transport=grab)
     sent = real.send("m1", "info@negocio.cl", "Hola", "Hola", _HTML)
     assert sent.status == "sent"
     assert grab.messages
     _assert_outreach_headers(grab.messages[0])
 
-    fake = FakeOutreach(_settings(), kill_switch=True)
+    fake = FakeOutreach(_settings(), sending_armed=True)
     assert fake.send("m1", "info@negocio.cl", "Hola", "Hola", _HTML).status == "sent"
     _assert_outreach_headers(fake.outbox[0])
 
@@ -184,7 +184,7 @@ def test_supresion_no_envia(monkeypatch: pytest.MonkeyPatch) -> None:
     grab = _Grab()
     mailer = SmtpOutreach(
         _settings(),
-        kill_switch=True,
+        sending_armed=True,
         suppressed=lambda addr: addr.endswith("@no.cl"),
         transport=grab,
     )
@@ -195,43 +195,43 @@ def test_supresion_no_envia(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_fake_rebota_solo_si_la_simulacion_lo_pide() -> None:
-    forced = FakeOutreach(_settings(), kill_switch=True, rng=random.Random(1), bounce_rate=1)
+    forced = FakeOutreach(_settings(), sending_armed=True, rng=random.Random(1), bounce_rate=1)
     assert forced.send("m1", "info@negocio.cl", "Hola", "Hola", "<p>Hola</p>").status == "bounced"
     assert forced.outbox == []
 
-    quiet = FakeOutreach(_settings(), kill_switch=True, rng=random.Random(1), bounce_rate=0)
+    quiet = FakeOutreach(_settings(), sending_armed=True, rng=random.Random(1), bounce_rate=0)
     assert quiet.send("m1", "info@negocio.cl", "Hola", "Hola", "<p>Hola</p>").status == "sent"
 
     rng = random.Random(0)
     probe = random.Random(0)
     expected = "bounced" if probe.random() < 0.03 else "sent"
-    simulated = FakeOutreach(_settings(), kill_switch=True, rng=rng)
+    simulated = FakeOutreach(_settings(), sending_armed=True, rng=rng)
     assert simulated.send("m1", "info@negocio.cl", "Hola", "Hola", "<p>Hola</p>").status == expected
 
 
 def test_fabrica_sin_credencial_o_demo_es_fake() -> None:
-    missing = build_outreach_email(_settings(outreach_smtp_password=""), kill_switch=True)
+    missing = build_outreach_email(_settings(outreach_smtp_password=""), sending_armed=True)
     assert isinstance(missing, FakeOutreach)
     blocked = missing.send("m1", "info@negocio.cl", "Hola", "Hola", "<p>Hola</p>")
     assert blocked.reason == "credential"
-    demo = build_outreach_email(_settings(app_mode="demo", dry_run=False), kill_switch=True)
+    demo = build_outreach_email(_settings(app_mode="demo", dry_run=False), sending_armed=True)
     assert isinstance(demo, FakeOutreach)
 
 
-def test_kill_switch_sale_de_settings_kv(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sending_armed_sale_de_settings_kv(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("integrations.email.outreach.smtplib.SMTP", _boom)
     engine = create_engine(f"sqlite:///{(tmp_path / 'mail.db').as_posix()}")
     Base.metadata.create_all(engine)
     session = Session(engine)
-    SettingsRepository(session).put("kill_switch", False, updated_by="test")
+    SettingsRepository(session).put("sending_armed", False, updated_by="test")
     session.flush()
     mailer = build_outreach_email(_settings(), session=session)
     assert isinstance(mailer, SmtpOutreach)
     blocked = mailer.send("m1", "info@negocio.cl", "Hola", "Hola", "<p>Hola</p>")
     assert blocked.status == "blocked"
-    assert blocked.reason == "kill_switch"
+    assert blocked.reason == "sending_armed"
 
-    SettingsRepository(session).put("kill_switch", True, updated_by="test")
+    SettingsRepository(session).put("sending_armed", True, updated_by="test")
     session.flush()
     grab = _Grab()
     armed = build_outreach_email(_settings(), session=session, transport=grab)
