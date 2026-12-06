@@ -9,7 +9,7 @@ PowerShell, desde la raíz del repositorio:
 ```powershell
 cd engine
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade "pip>=26.2"
+.\.venv\Scripts\python.exe -m pip install --upgrade "pip==26.2"
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 .\.venv\Scripts\python.exe main.py --mode demo
 .\.venv\Scripts\python.exe main.py --mode status
@@ -20,7 +20,7 @@ Bash:
 ```bash
 cd engine
 python -m venv .venv
-.venv/bin/python -m pip install --upgrade 'pip>=26.2'
+.venv/bin/python -m pip install --upgrade 'pip==26.2'
 .venv/bin/python -m pip install -e ".[dev]"
 .venv/bin/python main.py --mode demo
 .venv/bin/python main.py --mode status
