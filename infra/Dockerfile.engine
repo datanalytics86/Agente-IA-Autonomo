@@ -14,11 +14,13 @@ FROM python:3.12-slim AS deps
 
 WORKDIR /src
 COPY engine/ /src/engine/
-RUN mkdir -p /opt/py \
+RUN python -m pip install --upgrade 'pip>=26.2' \
+    && mkdir -p /opt/py \
     && if [ -f /src/engine/requirements.txt ]; then \
-         pip install --no-cache-dir --prefix=/opt/py -r /src/engine/requirements.txt; \
+         python -m pip install --no-cache-dir --prefix=/opt/py 'pip>=26.2' \
+           -r /src/engine/requirements.txt; \
        else \
-         echo "engine/requirements.txt no existe; imagen sin deps de terceros."; \
+         python -m pip install --no-cache-dir --prefix=/opt/py 'pip>=26.2'; \
        fi
 
 FROM python:3.12-slim AS runtime
