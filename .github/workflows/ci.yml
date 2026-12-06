@@ -30,7 +30,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
-          python -m pip install --upgrade 'pip>=26.2'
+          python -m pip install --upgrade 'pip==26.2'
           python -m pip install -r engine/requirements-dev.txt
           python -m pip install -e ./engine --no-deps
 
@@ -78,7 +78,7 @@ jobs:
           set -euo pipefail
           cd ../..
           python3 -m venv engine/.venv
-          engine/.venv/bin/python -m pip install --upgrade 'pip>=26.2'
+          engine/.venv/bin/python -m pip install --upgrade 'pip==26.2'
           engine/.venv/bin/python -m pip install -r engine/requirements-dev.txt
           engine/.venv/bin/python -m pip install -e ./engine --no-deps
           npm ci --prefix apps/site
@@ -296,7 +296,7 @@ jobs:
           DATABASE_URL: postgresql+psycopg://agencia:agencia@127.0.0.1:5432/agencia
         run: |
           set -euo pipefail
-          python -m pip install --upgrade 'pip>=26.2'
+          python -m pip install --upgrade 'pip==26.2'
           python -m pip install -r requirements.txt
           python -m pip install -e . --no-deps
           python -m alembic upgrade head
