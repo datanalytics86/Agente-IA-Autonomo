@@ -325,6 +325,11 @@ class SuppressionIn(BaseModel):
         return _required_text(value)
 
 
+class SuppressionCorrectionIn(BaseModel):
+    evidence: str = ""
+    motive: str = "error del operador"
+
+
 class DataRequestPatch(BaseModel):
     id: str
     status: str

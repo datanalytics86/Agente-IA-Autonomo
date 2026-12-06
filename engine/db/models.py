@@ -248,6 +248,22 @@ class Suppression(Base):
     last_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     count: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+    corrected_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    corrected_by: Mapped[str | None] = mapped_column(String(320))
+
+
+class SuppressionCorrection(Base):
+    """Auditoría de solo inserción. No hay método que la edite o la borre."""
+
+    __tablename__ = "suppression_corrections"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    suppression_id: Mapped[str] = mapped_column(String(64))
+    actor_email: Mapped[str] = mapped_column(String(320))
+    at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+    motive: Mapped[str] = mapped_column(Text)
+    evidence: Mapped[str] = mapped_column(Text)
+    result: Mapped[str] = mapped_column(String(16))
 
 
 class DataRequest(Base):

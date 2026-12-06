@@ -261,6 +261,7 @@ class SuppressionRepository:
         stmt = select(Suppression.id).where(
             Suppression.kind == kind,
             Suppression.value_hash == digest,
+            Suppression.corrected_at.is_(None),
         )
         return self.session.scalar(stmt) is not None
 

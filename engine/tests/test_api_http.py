@@ -490,6 +490,89 @@ def test_admin_rechaza_un_dominio_compartido(client: TestClient) -> None:
         assert session.get(Suppression, propio.json()["id"]) is not None
 
 
+def test_owner_corrige_un_error_y_el_opt_out_no_se_toca(client: TestClient) -> None:
+    from core.suppression import is_suppressed, record_opt_out
+    from db.models import Suppression, SuppressionCorrection
+
+    headers = _login(client)
+    creada = client.post(
+        "/api/compliance/suppression",
+        headers=headers,
+        json={"kind": "email", "value": "error@estudio.cl", "reason": "manual"},
+    )
+    assert creada.status_code == 201, creada.text
+    row_id = creada.json()["id"]
+    anon = TestClient(client.app)
+    sin_sesion = anon.post(
+        f"/api/compliance/suppression/{row_id}/correction",
+        json={"evidence": "captura del alta equivocada"},
+    )
+    assert sin_sesion.status_code == 401
+    sin_csrf = client.post(
+        f"/api/compliance/suppression/{row_id}/correction",
+        headers={"X-CSRF-Token": ""},
+        json={"evidence": "captura del alta equivocada"},
+    )
+    assert sin_csrf.status_code == 403
+    vacia = client.post(
+        f"/api/compliance/suppression/{row_id}/correction",
+        headers=headers,
+        json={"evidence": "   "},
+    )
+    assert vacia.status_code == 422
+    assert vacia.json()["error"]["message"] == "la evidencia es obligatoria"
+    ok = client.post(
+        f"/api/compliance/suppression/{row_id}/correction",
+        headers=headers,
+        json={"evidence": "captura del alta equivocada", "motive": "error del operador"},
+    )
+    assert ok.status_code == 200, ok.text
+    with session_scope() as session:
+        row = session.get(Suppression, row_id)
+        assert row is not None
+        assert row.corrected_at is not None
+        assert row.corrected_by == _EMAIL
+        ficha = type("Ficha", (), {"contact_email": "error@estudio.cl"})()
+        assert is_suppressed(session, ficha) is False
+        auditoria = list(session.scalars(select(SuppressionCorrection)))
+    assert {item.result for item in auditoria} >= {"rejected", "accepted"}
+    assert any(item.evidence.strip() == "" and item.result == "rejected" for item in auditoria)
+
+    with session_scope() as session:
+        lead = _lead(
+            session,
+            business="Titular Baja",
+            contact_email="titular@estudio.cl",
+            place_id="place-correccion-titular",
+            status="enviado",
+        )
+        record_opt_out(session, lead, channel="email", reason="baja")
+        titular = session.scalar(
+            select(Suppression).where(Suppression.kind == "email", Suppression.source == "email")
+        )
+        assert titular is not None
+        titular_id = titular.id
+    negada = client.post(
+        f"/api/compliance/suppression/{titular_id}/correction",
+        headers=headers,
+        json={"evidence": "el operador se equivocó"},
+    )
+    assert negada.status_code == 422
+    assert negada.json()["error"]["message"] == "un opt-out del titular no se corrige"
+    with session_scope() as session:
+        fila = session.get(Suppression, titular_id)
+        assert fila is not None
+        assert fila.corrected_at is None
+        ficha = type("Ficha", (), {"contact_email": "titular@estudio.cl"})()
+        assert is_suppressed(session, ficha) is True
+        rechazos = [
+            item
+            for item in session.scalars(select(SuppressionCorrection))
+            if item.suppression_id == titular_id and item.result == "rejected"
+        ]
+    assert rechazos
+
+
 def test_admin_rechaza_el_sufijo_publico_gob_cl(client: TestClient) -> None:
     headers = _login(client)
     gob = client.post(

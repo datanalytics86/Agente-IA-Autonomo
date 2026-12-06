@@ -7,7 +7,7 @@ import html
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -54,6 +54,7 @@ from db.models import (
     Payment,
     Project,
     Suppression,
+    SuppressionCorrection,
     WebhookEvent,
     new_id,
     utcnow,
@@ -1162,6 +1163,83 @@ def add_suppression(session: Session, kind: str, value: str, reason: str) -> dic
             raise ApiError(422, "validation_error", "el dominio es compartido")
     row = SuppressionRepository(session).add(kind, value, reason=reason, source="admin")
     return {"id": row.id, "value_hash": row.value_hash}
+
+
+_OPT_OUT_DEL_TITULAR = frozenset({"baja", "opt-out", "opt_out"})
+
+
+def _baja_del_titular(row: Suppression) -> bool:
+    reason = (row.reason or "").strip().lower()
+    if reason in _OPT_OUT_DEL_TITULAR:
+        return True
+    return (row.source or "").strip().lower() != "admin"
+
+
+def _auditar_correccion(
+    session: Session,
+    *,
+    suppression_id: str,
+    actor_email: str,
+    motive: str,
+    evidence: str,
+    result: str,
+) -> None:
+    session.add(
+        SuppressionCorrection(
+            suppression_id=suppression_id,
+            actor_email=actor_email,
+            motive=motive,
+            evidence=evidence,
+            result=result,
+        )
+    )
+    session.flush()
+
+
+def correct_suppression(
+    session: Session,
+    row_id: str,
+    *,
+    actor_email: str,
+    evidence: str,
+    motive: str,
+) -> dict[str, bool]:
+    """Marca una supresión de operador como corregida. No borra la fila."""
+    texto = evidence.strip()
+    motivo = motive.strip() or "error del operador"
+    row = session.get(Suppression, row_id)
+
+    def rechazar(status: int, code: str, message: str) -> NoReturn:
+        _auditar_correccion(
+            session,
+            suppression_id=row_id,
+            actor_email=actor_email,
+            motive=motivo,
+            evidence=texto,
+            result="rejected",
+        )
+        session.commit()
+        raise ApiError(status, code, message)
+
+    if row is None:
+        rechazar(404, "not_found", "supresión no encontrada")
+    if not texto:
+        rechazar(422, "validation_error", "la evidencia es obligatoria")
+    if _baja_del_titular(row):
+        rechazar(422, "validation_error", "un opt-out del titular no se corrige")
+    if row.corrected_at is not None:
+        rechazar(422, "validation_error", "la supresión ya está corregida")
+    row.corrected_at = datetime.now(UTC)
+    row.corrected_by = actor_email
+    _auditar_correccion(
+        session,
+        suppression_id=row.id,
+        actor_email=actor_email,
+        motive=motivo,
+        evidence=texto,
+        result="accepted",
+    )
+    return {"corrected": True}
 
 
 def delete_suppression(session: Session, row_id: str) -> None:
