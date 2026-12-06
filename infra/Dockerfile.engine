@@ -14,13 +14,11 @@ FROM python:3.12-slim AS deps
 
 WORKDIR /src
 COPY engine/ /src/engine/
-RUN python -m pip install --upgrade 'pip>=26.2' \
-    && mkdir -p /opt/py \
+RUN mkdir -p /opt/py \
+    && python -m pip install --upgrade 'pip>=26.2' \
+    && python -m pip install --no-cache-dir --prefix=/opt/py --ignore-installed 'pip>=26.2' \
     && if [ -f /src/engine/requirements.txt ]; then \
-         python -m pip install --no-cache-dir --prefix=/opt/py 'pip>=26.2' \
-           -r /src/engine/requirements.txt; \
-       else \
-         python -m pip install --no-cache-dir --prefix=/opt/py 'pip>=26.2'; \
+         python -m pip install --no-cache-dir --prefix=/opt/py -r /src/engine/requirements.txt; \
        fi
 
 FROM python:3.12-slim AS runtime
@@ -35,7 +33,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY --from=deps /opt/py /usr/local
 COPY --from=deps /src/engine/ /app/
-RUN rm -f /app/.env /app/.env.local /app/.env.production \
+RUN python -m pip install --upgrade 'pip>=26.2' \
+    && rm -f /app/.env /app/.env.local /app/.env.production \
     && useradd --create-home --uid 10001 app \
     && chown -R app:app /app
 USER app
