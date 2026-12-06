@@ -22,6 +22,7 @@ from worker.retention_l1 import aplicar, main
 from worker.sending import job_outreach
 
 AHORA = datetime(2026, 6, 1, tzinfo=UTC)
+_CLIENTES = ("pagado", "en_produccion", "en_revision_cliente", "entregado", "postventa")
 
 
 class _Caja:
@@ -286,3 +287,38 @@ def test_main_sin_apply_no_escribe_y_con_apply_purga(
     assert "retencion-l1 aplicado:" in capsys.readouterr().out
     session.refresh(mensaje)
     assert mensaje.body_text == ""
+
+
+@pytest.mark.parametrize("estado", _CLIENTES)
+def test_revision_pausada_desde_un_cliente_no_se_purga(session: Session, estado: str) -> None:
+    lead = _lead(
+        session,
+        status="revision",
+        paused_from=estado,
+        business=f"Pausa {estado}",
+        contact_email=f"pausa-{estado}@estudio.cl",
+        place_id=f"place-l1-pausa-{estado}",
+    )
+    cuerpo = "texto de hace 200 días"
+    html = f"<p>{cuerpo}</p>"
+    mensaje = _mensaje(session, lead, cuando=AHORA - timedelta(days=200), cuerpo=cuerpo)
+    assert aplicar(session, AHORA, apply=True) == 0
+    assert mensaje.body_text == cuerpo
+    assert mensaje.body_html == html
+
+
+@pytest.mark.parametrize("estado", _CLIENTES)
+def test_lead_en_estado_cliente_no_se_purga(session: Session, estado: str) -> None:
+    lead = _lead(
+        session,
+        status=estado,
+        business=f"Cliente {estado}",
+        contact_email=f"directo-{estado}@estudio.cl",
+        place_id=f"place-l1-directo-{estado}",
+    )
+    cuerpo = "texto de hace 200 días"
+    html = f"<p>{cuerpo}</p>"
+    mensaje = _mensaje(session, lead, cuando=AHORA - timedelta(days=200), cuerpo=cuerpo)
+    assert aplicar(session, AHORA, apply=True) == 0
+    assert mensaje.body_text == cuerpo
+    assert mensaje.body_html == html

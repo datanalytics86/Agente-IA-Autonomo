@@ -1,4 +1,7 @@
-"""Purga cuerpos de mensajes viejos. No está en el scheduler: se corre a mano."""
+"""Purga cuerpos de mensajes viejos. No está en el scheduler: se corre a mano.
+
+Vacía el cuerpo del mensaje en texto (body_text) y en HTML (body_html), que es el mismo contenido.
+"""
 
 from __future__ import annotations
 
@@ -28,8 +31,9 @@ def _ultimo(messages: list[Message]) -> datetime | None:
 
 
 def aplicar(session: Session, now: datetime, *, apply: bool = False) -> int:
-    """Vacía body_text y body_html si el último mensaje del lead tiene más de 90 días.
+    """Vacía el cuerpo en texto (body_text) y en HTML (body_html), que es el mismo contenido.
 
+    Ocurre si el último mensaje del lead tiene más de 90 días.
     No toca leads cliente ni filas de supresión.
     """
     corte = now - timedelta(days=_DIAS)

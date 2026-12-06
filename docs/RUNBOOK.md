@@ -57,7 +57,7 @@ El camino que ya existe es la sesión del panel. En Configuración (`/config`), 
 
 ## Retención L1
 
-No está en el scheduler y no corre en producción sola. Solo vacía `messages.body_text` y `messages.body_html` de un lead que no es cliente cuando el último mensaje tiene más de 90 días. Conserva fecha, dirección y clasificación. Un mensaje que seguía `queued` pasa a `blocked`, para que no salga vacío si después se rearman los envíos. No toca leads en `pagado`, `en_produccion`, `en_revision_cliente`, `entregado` o `postventa` (tampoco si quedaron en `revision` viniendo de ahí). No toca supresiones: el texto de `detail` es evidencia y solo lo borra `erase_personal_data`.
+No está en el scheduler y no corre en producción sola. Solo vacía `messages.body_text` y `messages.body_html` de un lead que no es cliente cuando el último mensaje tiene más de 90 días. Se vacían las dos versiones del cuerpo, texto y HTML, porque son el mismo contenido. Conserva fecha, dirección y clasificación. Un mensaje que seguía `queued` pasa a `blocked`, para que no salga vacío si después se rearman los envíos. No toca leads en `pagado`, `en_produccion`, `en_revision_cliente`, `entregado` o `postventa` (tampoco si quedaron en `revision` viniendo de ahí). No toca supresiones: el texto de `detail` es evidencia y solo lo borra `erase_personal_data`.
 
 Desde `engine`, primero el conteo. Sin flags no escribe:
 
