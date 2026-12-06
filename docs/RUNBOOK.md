@@ -51,7 +51,36 @@ Un solo proceso. El lock vive en la base.
 
 Si sending_armed está en falso (default), el worker no envía. Para armar outreach hacen falta las tres condiciones: `APP_MODE=prod`, `OUTREACH_ENABLED=true` y `settings_kv.sending_armed=true`, más la credencial del canal.
 
-Después de aplicar la migración `a91c0e44b2d7`, sending_armed queda detenido. Hay que confirmarlo y rearmar a mano solo con la aprobación del owner.
+Después de aplicar la migración `a91c0e44b2d7`, sending_armed queda detenido. Solo se rearma con la aprobación del owner.
+
+El camino que ya existe es la sesión del panel. En Configuración (`/config`), el botón Envíos llama a `PUT /api/settings` con la cookie de sesión y el header `X-CSRF-Token` copiado de la cookie `csrf_token`. El cuerpo mínimo es `{"sending_armed": true}`. El mismo botón, apagado, manda `{"sending_armed": false}`. No hace falta otro endpoint.
+
+## Retención L1
+
+No está en el scheduler y no corre en producción sola. Solo vacía `messages.body_text` y `messages.body_html` de un lead que no es cliente cuando el último mensaje tiene más de 90 días. Se vacían las dos versiones del cuerpo, texto y HTML, porque son el mismo contenido. Conserva fecha, dirección y clasificación. Un mensaje que seguía `queued` pasa a `blocked`, para que no salga vacío si después se rearman los envíos. No toca leads en `pagado`, `en_produccion`, `en_revision_cliente`, `entregado` o `postventa` (tampoco si quedaron en `revision` viniendo de ahí). No toca supresiones: el texto de `detail` es evidencia y solo lo borra `erase_personal_data`.
+
+Desde `engine`, primero el conteo. Sin flags no escribe:
+
+```bash
+python -m worker.retention_l1
+```
+
+Después, un backup de la base. El comando es el de `infra/scripts/backup.sh`, sin contraseña en la línea: si `PGPASSWORD` hace falta, queda en el entorno y no en el comando.
+
+```bash
+mkdir -p ./backups
+pg_dump --format=custom --file="./backups/agencia-antes-l1.dump" \
+  --host="${PGHOST:-localhost}" \
+  --port="${PGPORT:-5432}" \
+  --username="${PGUSER:-agencia}" \
+  --dbname="${PGDATABASE:-agencia}"
+```
+
+Recién después, la escritura:
+
+```bash
+python -m worker.retention_l1 --apply
+```
 
 ## Simulación
 
