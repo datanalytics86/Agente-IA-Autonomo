@@ -401,8 +401,29 @@ def test_sending_armed_no_choca_si_las_dos_claves_existen(
             text("SELECT count(*) FROM settings_kv WHERE key = 'kill_switch'")
         ).scalar_one()
     engine.dispose()
-    assert armed == "true"
+    assert armed == "false"
     assert vieja == 0
+
+    url, alembic = escenario("ambas-true.db")
+    alembic("upgrade", "d7e2a91c4b08")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO settings_kv (key, value, updated_by, updated_at) VALUES "
+                "('kill_switch', 'true', 'test', '2026-01-01 00:00:00'), "
+                "('sending_armed', 'true', 'seed', '2026-01-01 00:00:00')"
+            )
+        )
+    engine.dispose()
+    alembic("upgrade", "head")
+    engine = create_engine(url)
+    with engine.connect() as conn:
+        armed = conn.execute(
+            text("SELECT value FROM settings_kv WHERE key = 'sending_armed'")
+        ).scalar_one()
+    engine.dispose()
+    assert armed == "true"
     engine = create_engine(url)
     with engine.begin() as conn:
         conn.execute(
@@ -422,7 +443,7 @@ def test_sending_armed_no_choca_si_las_dos_claves_existen(
             text("SELECT count(*) FROM settings_kv WHERE key = 'sending_armed'")
         ).scalar_one()
     engine.dispose()
-    assert restored == "true"
+    assert restored == "false"
     assert quedo == 0
 
     url, alembic = escenario("solo.db")
