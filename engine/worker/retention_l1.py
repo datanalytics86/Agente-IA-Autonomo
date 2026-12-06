@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from db.models import Lead, Message, Suppression
 from db.session import session_scope
+from worker.persist import patch_fields
 
 _DIAS = 90
 _CLIENTES = frozenset({"pagado", "en_produccion", "en_revision_cliente", "entregado", "postventa"})
@@ -49,10 +50,11 @@ def aplicar(session: Session, now: datetime, *, dry_run: bool) -> int:
             cambios += 1
             if dry_run:
                 continue
+            if pendiente:
+                patch_fields(session, message, body_text="", body_html=None, status="blocked")
+                continue
             message.body_text = ""
             message.body_html = None
-            if pendiente:
-                message.status = "blocked"
     for row in session.scalars(select(Suppression)).all():
         if not row.detail:
             continue
