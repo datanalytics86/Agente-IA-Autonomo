@@ -630,3 +630,62 @@ def test_alembic_upgrade_head(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
             assert columns == {column.name for column in table.columns}
     finally:
         engine.dispose()
+
+
+def test_downgrade_de_auditoria_no_borra_filas(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    url = f"sqlite:///{(tmp_path / 'audit.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    env = os.environ.copy()
+
+    def alembic(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "alembic", *args],
+            cwd=ENGINE,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    subida = alembic("upgrade", "head")
+    assert subida.returncode == 0, subida.stderr + subida.stdout
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO suppression_corrections "
+                "(id, suppression_id, actor_email, at, motive, evidence, result) "
+                "VALUES ('c1', 's1', 'owner@example.com', '2026-01-01 00:00:00', "
+                "'error del operador', 'evidencia', 'rejected')"
+            )
+        )
+    engine.dispose()
+    bajada = alembic("downgrade", "a91c0e44b2d7")
+    assert bajada.returncode != 0
+    assert "no borra la auditoría" in bajada.stderr + bajada.stdout
+    engine = create_engine(url)
+    with engine.connect() as conn:
+        filas = conn.execute(text("SELECT count(*) FROM suppression_corrections")).scalar_one()
+        evidencia = conn.execute(
+            text("SELECT evidence FROM suppression_corrections WHERE id = 'c1'")
+        ).scalar_one()
+    engine.dispose()
+    assert filas == 1
+    assert evidencia == "evidencia"
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM suppression_corrections"))
+    engine.dispose()
+    vacia = alembic("downgrade", "a91c0e44b2d7")
+    assert vacia.returncode == 0, vacia.stderr + vacia.stdout
+    engine = create_engine(url)
+    with engine.connect() as conn:
+        nombres = {
+            row[0]
+            for row in conn.execute(text("SELECT name FROM sqlite_master WHERE type = 'table'"))
+        }
+    engine.dispose()
+    assert "suppression_corrections" not in nombres
+    assert "suppression" in nombres

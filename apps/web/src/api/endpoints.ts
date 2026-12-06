@@ -171,13 +171,19 @@ export async function fetchSuppression(): Promise<SuppressionEntry[]> {
 }
 
 export async function addSuppression(body: {
-  kind: string
-  value: string
-  reason: string
+  email?: string
+  place_id?: string
+  kind?: string
+  value?: string
+  reason?: string
+  canal: string
+  solicitado_at: string
+  nota?: string
+  correo_origen?: string
 }): Promise<void> {
   await apiFetch<unknown>('/api/compliance/suppression', {
     method: 'POST',
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, reason: body.reason?.trim() || 'baja' }),
   })
 }
 

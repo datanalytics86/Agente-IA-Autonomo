@@ -8,7 +8,8 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import Select, select, update
+from sqlalchemy import Select, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core.config import get_settings
@@ -250,9 +251,54 @@ class ProjectRepository:
         return list(self.session.scalars(stmt).all())
 
 
+def _tras_bloquear() -> None:
+    """Espera de la prueba de carrera. En producción no hace nada."""
+    return
+
+
+def _tras_insertar() -> None:
+    """Espera de la prueba de carrera del INSERT. En producción no hace nada."""
+    return
+
+
 class SuppressionRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def _limitar_espera(self) -> None:
+        if self.session.info.get("lock_timeout"):
+            return
+        bind = self.session.get_bind()
+        if bind is None or bind.dialect.name != "postgresql":
+            return
+        self.session.execute(text("SET LOCAL lock_timeout = '5s'"))
+        self.session.info["lock_timeout"] = True
+
+    def _fila(self, stmt: Select[Any]) -> Suppression | None:
+        bind = self.session.get_bind()
+        self._limitar_espera()
+        if bind is not None and bind.dialect.name == "postgresql":
+            stmt = stmt.with_for_update()
+        stmt = stmt.execution_options(populate_existing=True)
+        row = self.session.scalars(stmt).first()
+        if row is not None and bind is not None and bind.dialect.name == "postgresql":
+            _tras_bloquear()
+        return row
+
+    def find(self, kind: str, raw_value: str, *, lock: bool = False) -> Suppression | None:
+        if not raw_value or not raw_value.strip():
+            return None
+        digest = contact_hash(kind, raw_value)
+        stmt = select(Suppression).where(
+            Suppression.kind == kind,
+            Suppression.value_hash == digest,
+        )
+        if lock:
+            return self._fila(stmt)
+        return self.session.scalars(stmt).first()
+
+    def get_for_update(self, row_id: str) -> Suppression | None:
+        return self._fila(select(Suppression).where(Suppression.id == row_id))
 
     def contains(self, kind: str, raw_value: str) -> bool:
         if not raw_value or not raw_value.strip():
@@ -261,24 +307,29 @@ class SuppressionRepository:
         stmt = select(Suppression.id).where(
             Suppression.kind == kind,
             Suppression.value_hash == digest,
+            Suppression.corrected_at.is_(None),
         )
         return self.session.scalar(stmt) is not None
 
     def add(self, kind: str, raw_value: str, *, reason: str, source: str) -> Suppression:
+        """Inserta o devuelve la fila. Un choque de unique no revierte la transacción."""
         if not raw_value or not raw_value.strip():
             raise ValueError("el valor a suprimir está vacío")
         digest = contact_hash(kind, raw_value)
-        existing = self.session.scalar(
-            select(Suppression).where(
-                Suppression.kind == kind,
-                Suppression.value_hash == digest,
-            )
-        )
-        if existing is not None:
-            return existing
+        self._limitar_espera()
         row = Suppression(kind=kind, value_hash=digest, reason=reason, source=source)
-        self.session.add(row)
-        self.session.flush()
+        try:
+            with self.session.begin_nested():
+                self.session.add(row)
+                self.session.flush()
+        except IntegrityError:
+            if row in self.session:
+                self.session.expunge(row)
+            guardada = self.find(kind, raw_value, lock=True)
+            if guardada is None:
+                raise
+            return guardada
+        _tras_insertar()
         return row
 
 

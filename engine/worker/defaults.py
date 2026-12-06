@@ -206,12 +206,18 @@ class _SmtpBridge:
 class _InboundBridge:
     def __init__(self, poller: object) -> None:
         self._poller = poller
+        self._pendientes: list[str] = []
+        self._vistos: list[str] = []
 
     def poll(self) -> list[InboundMail]:
         from core.compliance import is_opt_out, looks_like_injection
 
         found: list[InboundMail] = []
+        self._pendientes = []
         for mail in self._poller.poll():  # type: ignore[attr-defined]
+            uid = str(getattr(mail, "uid", "") or "")
+            if uid:
+                self._pendientes.append(uid)
             body = getattr(mail, "text", None)
             if not isinstance(body, str):
                 body = getattr(mail, "body", "")
@@ -231,8 +237,25 @@ class _InboundBridge:
                 intent = "prompt_injection"
             else:
                 continue
-            found.append(InboundMail(from_email=email.strip(), body=body, intent=intent))
+            found.append(
+                InboundMail(
+                    from_email=email.strip(),
+                    body=body,
+                    intent=intent,
+                    uid=uid,
+                )
+            )
         return found
+
+    def recordar(self, mails: list[InboundMail]) -> None:
+        del mails
+        self._vistos = list(self._pendientes)
+
+    def acknowledge(self) -> None:
+        marcar = getattr(self._poller, "acknowledge", None)
+        if callable(marcar) and self._vistos:
+            marcar(list(self._vistos))
+        self._vistos.clear()
 
 
 class _BookingBridge:

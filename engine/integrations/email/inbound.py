@@ -17,6 +17,8 @@ class ImapClient(Protocol):
 
     def fetch(self, uid: bytes) -> bytes: ...
 
+    def mark_seen(self, uid: bytes) -> None: ...
+
     def logout(self) -> None: ...
 
 
@@ -33,13 +35,18 @@ class StdlibImapClient:
         return data[0].split()
 
     def fetch(self, uid: bytes) -> bytes:
-        status, data = self._client.fetch(uid, "(RFC822)")
+        status, data = self._client.fetch(uid, "(BODY.PEEK[])")
         if status != "OK" or not data:
             raise ProviderRequestError("imap no devolvió el mensaje")
         for item in data:
             if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], bytes):
                 return item[1]
         raise ProviderRequestError("imap no devolvió el mensaje")
+
+    def mark_seen(self, uid: bytes) -> None:
+        status, _data = self._client.store(uid, "+FLAGS", "\\Seen")
+        if status != "OK":
+            raise ProviderRequestError("imap no marcó el mensaje")
 
     def logout(self) -> None:
         try:
@@ -89,8 +96,21 @@ class ImapPoller:
         try:
             found: list[InboundMail] = []
             for uid in client.search_unseen():
-                found.append(parse_rfc822(client.fetch(uid)))
+                parsed = parse_rfc822(client.fetch(uid))
+                token = uid.decode() if isinstance(uid, bytes) else str(uid)
+                found.append(parsed.model_copy(update={"uid": token}))
             return found
+        finally:
+            client.logout()
+
+    def acknowledge(self, uids: list[str]) -> None:
+        """Marca \\Seen después del commit. BODY.PEEK no lo hace al leer."""
+        if not uids or self.settings.dry_run or self.settings.app_mode != "prod":
+            return
+        client = self._client_factory(self.settings)
+        try:
+            for uid in uids:
+                client.mark_seen(uid.encode())
         finally:
             client.logout()
 

@@ -302,6 +302,25 @@ jobs:
           python -m alembic upgrade head
           python main.py --mode seed
 
+      - name: Carrera de supresión en una base nueva
+        working-directory: engine
+        env:
+          TEST_DATABASE_URL: postgresql+psycopg://agencia:agencia@127.0.0.1:5432/carrera
+          DATABASE_URL: postgresql+psycopg://agencia:agencia@127.0.0.1:5432/carrera
+        run: |
+          set -euo pipefail
+          python -m pip install pytest==9.2.0
+          python - <<'PY'
+          import psycopg
+          with psycopg.connect(
+              "postgresql://agencia:agencia@127.0.0.1:5432/agencia",
+              autocommit=True,
+          ) as conn:
+              conn.execute("DROP DATABASE IF EXISTS carrera")
+              conn.execute("CREATE DATABASE carrera")
+          PY
+          python -m pytest tests/test_suppression_carrera.py -q
+
       - name: Restore con el cliente de Postgres 16
         run: |
           set -euo pipefail

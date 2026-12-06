@@ -315,14 +315,24 @@ class SettingsIn(BaseModel):
 
 
 class SuppressionIn(BaseModel):
-    kind: str
-    value: str
-    reason: str
+    """El cliente no elige el origen. Un campo de más, incluido origen, es 422."""
 
-    @field_validator("kind", "value", "reason")
-    @classmethod
-    def _text(cls, value: str) -> str:
-        return _required_text(value)
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str | None = None
+    value: str | None = None
+    email: str | None = None
+    place_id: str | None = None
+    reason: str = "baja"
+    canal: str | None = None
+    nota: str | None = None
+    correo_origen: str | None = None
+    solicitado_at: str | None = None
+
+
+class SuppressionCorrectionIn(BaseModel):
+    evidence: str = ""
+    motive: str = ""
 
 
 class DataRequestPatch(BaseModel):

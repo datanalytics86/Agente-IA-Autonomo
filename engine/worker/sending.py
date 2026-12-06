@@ -360,7 +360,12 @@ def _lead_by_email(session: Session, email: str) -> Lead | None:
 
 
 def job_inbound(ctx: JobContext) -> int:
-    return apply_inbound(ctx, ctx.ports.inbound.poll())
+    mails = ctx.ports.inbound.poll()
+    handled = apply_inbound(ctx, mails)
+    recordar = getattr(ctx.ports.inbound, "recordar", None)
+    if callable(recordar):
+        recordar(mails)
+    return handled
 
 
 def job_followups(ctx: JobContext) -> int:
