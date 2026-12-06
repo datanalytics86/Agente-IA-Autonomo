@@ -61,7 +61,7 @@ Ninguna fila de supresión se borra. `DELETE /api/compliance/suppression` respon
 
 Una corrección es un error del operador, no una baja del titular. La hace la sesión del panel (el usuario admin que ya existe; no hay otro rol). `POST /api/compliance/suppression/{id}/correction` con la cookie de sesión y `X-CSRF-Token`. El cuerpo es `{"motive": "error del operador", "evidence": "texto de la evidencia"}`. `evidence` no puede ir vacía. La fila queda con `corrected_at` y `corrected_by` y deja de bloquear. Cada intento, aceptado o rechazado, se inserta en `suppression_corrections`. No hay endpoint para editar ni borrar esa tabla. En Postgres un trigger rechaza `UPDATE` y `DELETE`.
 
-Una baja del titular (respuesta, enlace `/api/public/baja` o `/u/{token}`, o reason `baja` / `opt-out`) no se corrige: el endpoint responde 422 y no cambia la fila.
+Una baja del titular (respuesta, enlace `/api/public/baja` o `/u/{token}`, o reason `baja` / `opt-out`) no se corrige: el endpoint responde 422 y no cambia la fila. Si esa baja llega después, sobre una fila del operador o ya corregida, la fila vuelve a bloquear y queda como opt-out del titular.
 
 ## Retención L1
 

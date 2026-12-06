@@ -39,7 +39,7 @@ from core.config import ENGINE_DIR, get_settings
 from core.hitl import needs_value_review
 from core.states import STATUSES, TRANSITIONS
 from core.states import transition as transition_lead
-from core.suppression import record_opt_out
+from core.suppression import es_baja_del_titular, record_opt_out
 from db.models import (
     Approval,
     Artifact,
@@ -1165,16 +1165,6 @@ def add_suppression(session: Session, kind: str, value: str, reason: str) -> dic
     return {"id": row.id, "value_hash": row.value_hash}
 
 
-_OPT_OUT_DEL_TITULAR = frozenset({"baja", "opt-out", "opt_out"})
-
-
-def _baja_del_titular(row: Suppression) -> bool:
-    reason = (row.reason or "").strip().lower()
-    if reason in _OPT_OUT_DEL_TITULAR:
-        return True
-    return (row.source or "").strip().lower() != "admin"
-
-
 def _auditar_correccion(
     session: Session,
     *,
@@ -1225,7 +1215,7 @@ def correct_suppression(
         rechazar(404, "not_found", "supresión no encontrada")
     if not texto:
         rechazar(422, "validation_error", "la evidencia es obligatoria")
-    if _baja_del_titular(row):
+    if es_baja_del_titular(row):
         rechazar(422, "validation_error", "un opt-out del titular no se corrige")
     if row.corrected_at is not None:
         rechazar(422, "validation_error", "la supresión ya está corregida")

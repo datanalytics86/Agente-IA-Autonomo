@@ -254,6 +254,17 @@ class SuppressionRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
+    def find(self, kind: str, raw_value: str) -> Suppression | None:
+        if not raw_value or not raw_value.strip():
+            return None
+        digest = contact_hash(kind, raw_value)
+        return self.session.scalar(
+            select(Suppression).where(
+                Suppression.kind == kind,
+                Suppression.value_hash == digest,
+            )
+        )
+
     def contains(self, kind: str, raw_value: str) -> bool:
         if not raw_value or not raw_value.strip():
             return False

@@ -324,6 +324,17 @@ def clean_opt_out_text(text: str | None) -> str | None:
     return body[:_DETAIL_MAX]
 
 
+_OPT_OUT_DEL_TITULAR = frozenset({"baja", "opt-out", "opt_out"})
+
+
+def es_baja_del_titular(row: Suppression) -> bool:
+    """True si la fila es un opt-out del titular y no se puede corregir."""
+    reason = (row.reason or "").strip().lower()
+    if reason in _OPT_OUT_DEL_TITULAR:
+        return True
+    return (row.source or "").strip().lower() != "admin"
+
+
 def _store(
     repo: SuppressionRepository,
     kind: str,
@@ -334,17 +345,28 @@ def _store(
     detail: str | None,
     keep_text: bool,
 ) -> Suppression:
-    """La primera baja fija source, extracto y fecha. La siguiente solo cuenta."""
-    existed = repo.contains(kind, value)
+    """La primera baja fija source, extracto y fecha. La siguiente solo cuenta.
+
+    Una baja nueva sobre una fila corregida o creada por el operador la reactiva
+    y deja el origen del titular, para que no se pueda corregir.
+    """
+    before = repo.find(kind, value)
     row = repo.add(kind, value, reason=reason, source=channel)
-    if existed:
-        row.count = int(row.count or 1) + 1
-        row.last_at = datetime.now(UTC)
+    if before is None:
+        row.count = 1
+        row.last_at = row.created_at
+        if keep_text and detail is not None:
+            row.detail = detail
         return row
-    row.count = 1
-    row.last_at = row.created_at
-    if keep_text and detail is not None:
-        row.detail = detail
+    row.count = int(before.count or 1) + 1
+    row.last_at = datetime.now(UTC)
+    if before.corrected_at is not None or not es_baja_del_titular(before):
+        row.corrected_at = None
+        row.corrected_by = None
+        row.reason = reason
+        row.source = channel
+        if keep_text and detail is not None:
+            row.detail = detail
     return row
 
 

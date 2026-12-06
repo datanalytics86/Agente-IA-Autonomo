@@ -573,6 +573,55 @@ def test_owner_corrige_un_error_y_el_opt_out_no_se_toca(client: TestClient) -> N
     assert rechazos
 
 
+def test_una_baja_posterior_reactiva_y_no_se_puede_corregir(client: TestClient) -> None:
+    from core.suppression import is_suppressed, record_opt_out
+    from db.models import Suppression
+
+    headers = _login(client)
+    creada = client.post(
+        "/api/compliance/suppression",
+        headers=headers,
+        json={"kind": "email", "value": "persona@gmail.com", "reason": "manual"},
+    )
+    assert creada.status_code == 201, creada.text
+    row_id = creada.json()["id"]
+    corregida = client.post(
+        f"/api/compliance/suppression/{row_id}/correction",
+        headers=headers,
+        json={"evidence": "alta equivocada"},
+    )
+    assert corregida.status_code == 200, corregida.text
+    with session_scope() as session:
+        lead = _lead(
+            session,
+            business="Gmail Posterior",
+            contact_email="persona@gmail.com",
+            place_id="place-baja-posterior",
+            status="enviado",
+        )
+        assert is_suppressed(session, lead) is False
+        record_opt_out(session, lead, channel="email", reason="opt-out", text="basta")
+        fila = session.get(Suppression, row_id)
+        assert fila is not None
+        assert fila.corrected_at is None
+        assert fila.corrected_by is None
+        assert fila.source == "email"
+        assert fila.reason == "opt-out"
+        assert is_suppressed(session, lead) is True
+    negada = client.post(
+        f"/api/compliance/suppression/{row_id}/correction",
+        headers=headers,
+        json={"evidence": "el operador insiste"},
+    )
+    assert negada.status_code == 422
+    assert negada.json()["error"]["message"] == "un opt-out del titular no se corrige"
+    with session_scope() as session:
+        fila = session.get(Suppression, row_id)
+        assert fila is not None
+        assert fila.corrected_at is None
+        assert is_suppressed(session, type("Ficha", (), {"contact_email": "persona@gmail.com"})())
+
+
 def test_admin_rechaza_el_sufijo_publico_gob_cl(client: TestClient) -> None:
     headers = _login(client)
     gob = client.post(
