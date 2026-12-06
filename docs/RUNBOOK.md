@@ -51,7 +51,20 @@ Un solo proceso. El lock vive en la base.
 
 Si sending_armed está en falso (default), el worker no envía. Para armar outreach hacen falta las tres condiciones: `APP_MODE=prod`, `OUTREACH_ENABLED=true` y `settings_kv.sending_armed=true`, más la credencial del canal.
 
-Después de aplicar la migración `a91c0e44b2d7`, sending_armed queda detenido. Hay que confirmarlo y rearmar a mano solo con la aprobación del owner.
+Después de aplicar la migración `a91c0e44b2d7`, sending_armed queda detenido. Solo se rearma con la aprobación del owner.
+
+El camino que ya existe es la sesión del panel. En Configuración (`/config`), el botón Envíos llama a `PUT /api/settings` con la cookie de sesión y el header `X-CSRF-Token` copiado de la cookie `csrf_token`. El cuerpo mínimo es `{"sending_armed": true}`. El mismo botón, apagado, manda `{"sending_armed": false}`. No hace falta otro endpoint.
+
+## Retención L1
+
+No está en el scheduler y no corre en producción sola. Vacía `body_text` de los mensajes de un lead que no es cliente cuando el último mensaje tiene más de 90 días. Conserva fecha, dirección y clasificación. No toca leads en `pagado`, `en_produccion`, `en_revision_cliente`, `entregado` o `postventa` (tampoco si quedaron en `revision` viniendo de ahí). No borra filas de supresión: quita el texto extra de `detail` y deja el hash, el motivo y la fecha.
+
+Desde `engine`, primero el conteo y después la escritura:
+
+```bash
+python -m worker.retention_l1 --dry-run
+python -m worker.retention_l1
+```
 
 ## Simulación
 
