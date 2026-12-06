@@ -47,6 +47,7 @@ class InboundMail:
     from_email: str
     body: str
     intent: str
+    uid: str = ""
 
 
 @dataclass(frozen=True)

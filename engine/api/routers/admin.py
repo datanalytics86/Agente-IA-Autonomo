@@ -231,14 +231,17 @@ def suppression_list(session: Db) -> list[dict[str, Any]]:
 def suppression_add(payload: SuppressionIn, session: Db, user: AuthUser) -> dict[str, str]:
     return add_suppression(
         session,
-        payload.kind,
-        payload.value,
+        payload.kind or "",
+        payload.value or "",
         payload.reason,
-        origen=payload.origen,
+        via="panel",
         actor_email=user.email,
         canal=payload.canal,
         nota=payload.nota,
         correo_origen=payload.correo_origen,
+        email=payload.email,
+        place_id=payload.place_id,
+        solicitado_at=payload.solicitado_at,
     )
 
 

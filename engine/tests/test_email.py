@@ -351,7 +351,7 @@ def test_imap_real_no_abre_socket_y_parsea(monkeypatch: pytest.MonkeyPatch) -> N
 
         def fetch(self, uid: bytes, spec: str) -> tuple[str, list[tuple[bytes, bytes]]]:
             assert uid == b"7"
-            assert spec == "(RFC822)"
+            assert spec == "(BODY.PEEK[])"
             return "OK", [(b"7 (RFC822)", _RAW)]
 
         def logout(self) -> tuple[str, list[bytes]]:
@@ -369,6 +369,42 @@ def test_imap_real_no_abre_socket_y_parsea(monkeypatch: pytest.MonkeyPatch) -> N
     assert dry.poll() == []
     assert dry.connects == 0
     assert calls == ["connect:imap.example:993", "logout"]
+
+
+def test_imap_marca_visto_solo_al_confirmar(monkeypatch: pytest.MonkeyPatch) -> None:
+    stores: list[tuple[bytes, str, str]] = []
+
+    class _FakeSSL:
+        def __init__(self, host: str, port: int) -> None:
+            assert host == "imap.example"
+
+        def login(self, user: str, password: str) -> tuple[str, list[bytes]]:
+            return "OK", []
+
+        def select(self, mailbox: str) -> tuple[str, list[bytes]]:
+            return "OK", [b"1"]
+
+        def search(self, charset: object, criteria: str) -> tuple[str, list[bytes]]:
+            return "OK", [b"7"]
+
+        def fetch(self, uid: bytes, spec: str) -> tuple[str, list[tuple[bytes, bytes]]]:
+            assert spec == "(BODY.PEEK[])"
+            return "OK", [(b"7 (BODY[]", _RAW)]
+
+        def store(self, uid: bytes, command: str, flags: str) -> tuple[str, list[bytes]]:
+            stores.append((uid, command, flags))
+            return "OK", []
+
+        def logout(self) -> tuple[str, list[bytes]]:
+            return "OK", []
+
+    monkeypatch.setattr("integrations.email.inbound.imaplib.IMAP4_SSL", _FakeSSL)
+    poller = ImapPoller(_settings())
+    mails = poller.poll()
+    assert stores == []
+    assert mails[0].uid == "7"
+    poller.acknowledge([mail.uid for mail in mails])
+    assert stores == [(b"7", "+FLAGS", "\\Seen")]
 
 
 def test_fabrica_imap_demo_es_fake() -> None:

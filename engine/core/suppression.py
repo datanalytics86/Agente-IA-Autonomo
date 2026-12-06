@@ -324,15 +324,20 @@ def clean_opt_out_text(text: str | None) -> str | None:
     return body[:_DETAIL_MAX]
 
 
-def motivo_impide_correccion(reason: str) -> bool:
-    """True si el motivo, ya normalizado, es una baja del titular."""
+_MOTIVOS_CORREGIBLES = frozenset({"erroroperador", "duplicado", "prueba"})
+
+
+def normalizar_motivo(reason: str) -> str:
+    """Minúsculas, sin tildes, y guion, guion bajo y espacio son lo mismo."""
     from db.normalize import normalize_business
 
     plano = normalize_business(reason or "")
-    return any(
-        token in plano
-        for token in ("baja", "opt-out", "opt out", "opt_out", "unsubscribe", "no contactar")
-    )
+    return "".join(char for char in plano if char not in "-_ ")
+
+
+def motivo_es_corregible(reason: str) -> bool:
+    """Solo error_operador, duplicado y prueba. El resto es una baja."""
+    return normalizar_motivo(reason) in _MOTIVOS_CORREGIBLES
 
 
 def relacion_impide_correccion(session: Session, row: Suppression) -> bool:
@@ -395,11 +400,6 @@ def _leads_ligados(session: Session, row: Suppression) -> list[Lead]:
     ]
 
 
-def es_baja_del_titular(row: Suppression) -> bool:
-    """Solo origen=operador se corrige. Sin origen, o cualquier otro valor, es del titular."""
-    return (row.origen or "").strip().lower() != "operador"
-
-
 def _store(
     repo: SuppressionRepository,
     kind: str,
@@ -417,21 +417,22 @@ def _store(
     """
     before = repo.find(kind, value, lock=True)
     row = repo.add(kind, value, reason=reason, source=channel)
-    if before is None:
+    if before is None and not (row.origen or "").strip():
         row.count = 1
         row.last_at = row.created_at
-        row.origen = "titular"
+        row.origen = "worker"
         if keep_text and detail is not None:
             row.detail = detail
         return row
-    row.count = int(before.count or 1) + 1
+    row.count = int(row.count or 1) + 1
     row.last_at = datetime.now(UTC)
-    if before.corrected_at is not None or not es_baja_del_titular(before):
+    origen = (row.origen or "").strip().lower()
+    if origen != "worker" or row.corrected_at is not None:
         row.corrected_at = None
         row.corrected_by = None
-        row.reason = reason
+        row.reason = "baja"
         row.source = channel
-        row.origen = "titular"
+        row.origen = "worker"
         if keep_text and detail is not None:
             row.detail = detail
     return row
@@ -553,6 +554,20 @@ def _dominio_de_sitio(site: str, mail_host: str) -> str:
     return bare_site
 
 
+def _es_bloqueo(exc: BaseException) -> bool:
+    texto = f"{type(exc).__name__} {exc}".lower()
+    return "deadlock" in texto or "serialization" in texto or "40p01" in texto or "40001" in texto
+
+
+def _clave_de_lock(kind: str, value: str) -> str:
+    from db.normalize import normalize_contact
+
+    try:
+        return normalize_contact(kind, value)
+    except ValueError:
+        return value.strip().lower()
+
+
 def record_opt_out(
     session: Session,
     lead: Lead,
@@ -562,89 +577,83 @@ def record_opt_out(
     text: str | None = None,
     verbatim: bool = False,
 ) -> list[Suppression]:
-    """Cierra el correo y el estudio. Un dominio compartido no se cierra."""
+    """Cierra el correo y el estudio. Un dominio compartido no se cierra.
+
+    Los locks van en orden fijo. Un deadlock se reintenta hasta tres veces.
+    """
+    ultimo: BaseException | None = None
+    for _ in range(3):
+        try:
+            with session.begin_nested():
+                return _grabar_baja(
+                    session,
+                    lead,
+                    channel=channel,
+                    reason=reason,
+                    text=text,
+                    verbatim=verbatim,
+                )
+        except Exception as exc:
+            ultimo = exc
+            if not _es_bloqueo(exc):
+                raise
+    assert ultimo is not None
+    raise ultimo
+
+
+def _grabar_baja(
+    session: Session,
+    lead: Lead,
+    *,
+    channel: str,
+    reason: str,
+    text: str | None,
+    verbatim: bool,
+) -> list[Suppression]:
     repo = SuppressionRepository(session)
     if verbatim:
         detail = (text or "")[:_DETAIL_MAX] or None
     else:
         detail = clean_opt_out_text(text)
-    rows: list[Suppression] = []
     email = normalize_email(lead.contact_email or "")
+    objetivos: list[tuple[str, str, str | None, bool]] = []
     if email:
-        rows.append(
-            _store(
-                repo,
-                "email",
-                email,
-                channel=channel,
-                reason=reason,
-                detail=detail,
-                keep_text=True,
-            )
-        )
+        objetivos.append(("email", email, detail, True))
     place_id = (lead.place_id or "").strip() or lead.id
     if place_id:
-        rows.append(
-            _store(
-                repo,
-                "lead",
-                place_id,
-                channel=channel,
-                reason=reason,
-                detail=None,
-                keep_text=False,
-            )
-        )
+        objetivos.append(("lead", place_id, None, False))
     host = normalize_host(email.split("@", 1)[1]) if "@" in email else ""
     if host and is_shared_host(host):
         place = (lead.place_id or "").strip()
-        seen = {email}
+        vistos = {email}
         if place:
             siblings = session.scalars(select(Lead).where(Lead.place_id == place)).all()
             for other in siblings:
                 other_email = normalize_email(other.contact_email or "")
-                if not other_email or other_email in seen:
+                if not other_email or other_email in vistos:
                     continue
-                seen.add(other_email)
-                rows.append(
-                    _store(
-                        repo,
-                        "email",
-                        other_email,
-                        channel=channel,
-                        reason=reason,
-                        detail=None,
-                        keep_text=False,
-                    )
-                )
+                vistos.add(other_email)
+                objetivos.append(("email", other_email, None, False))
     elif host:
         host = _sin_prefijo_de_correo(host)
         if host and not es_sufijo_publico(host):
-            rows.append(
-                _store(
-                    repo,
-                    "domain",
-                    host,
-                    channel=channel,
-                    reason=reason,
-                    detail=None,
-                    keep_text=False,
-                )
-            )
+            objetivos.append(("domain", host, None, False))
     site = _dominio_de_sitio(normalize_host(getattr(lead, "website_url", None) or ""), host)
     if site:
-        rows.append(
-            _store(
-                repo,
-                "domain",
-                site,
-                channel=channel,
-                reason=reason,
-                detail=None,
-                keep_text=False,
-            )
+        objetivos.append(("domain", site, None, False))
+    objetivos.sort(key=lambda item: (item[0], _clave_de_lock(item[0], item[1])))
+    return [
+        _store(
+            repo,
+            kind,
+            value,
+            channel=channel,
+            reason=reason,
+            detail=texto,
+            keep_text=keep,
         )
-    return rows
+        for kind, value, texto, keep in objetivos
+    ]
 
 
 def _artifact_root() -> Path:

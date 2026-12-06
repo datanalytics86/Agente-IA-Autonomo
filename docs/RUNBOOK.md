@@ -59,20 +59,30 @@ El camino que ya existe es la sesión del panel. En Configuración (`/config`), 
 
 Ninguna fila de supresión se borra. `DELETE /api/compliance/suppression` responde 422 y deja la fila. `erase_personal_data` solo quita el texto de `detail`. Ni ese borrado de detalle ni la retención L1 tocan `suppression_corrections`.
 
-La corrección la hace la sesión del panel. `POST /api/compliance/suppression/{id}/correction` con la cookie de sesión y `X-CSRF-Token`. El cuerpo es `{"motive": "error del operador", "evidence": "texto de la evidencia"}`. Los dos textos son obligatorios. La fila se bloquea con `SELECT … FOR UPDATE` y se vuelve a leer. Solo se corrige si se cumplen las cuatro:
+El origen no se elige. Lo fija el camino por el que entró la fila:
 
-1. `origen` es exactamente `operador`. Si no viene en el alta, queda titular. Nadie lo cambia a operador. Una alta titular sobre una fila de operador lo sube a titular.
-2. El motivo guardado, en minúsculas y sin tildes, no contiene `baja`, `opt-out`, `opt out`, `opt_out`, `unsubscribe` ni `no contactar`. El texto libre no alcanza para tratarla como error del operador.
-3. Hay un lead ligado a ese email, dominio, teléfono o place_id, y ese lead no tiene un mensaje entrante ni el evento `baja solicitada`. Si no se puede ligar, no se corrige.
+- `worker`: respuesta por IMAP, token web o `/api/public/baja`.
+- `panel`: el alta del formulario, con la cookie de sesión. Hoy no hay una clave de API distinta de esa cookie, así que toda petición HTTP autenticada queda como `panel`. Es la opción estricta: el cliente no puede pedir `api`.
+- `api`: solo un llamador de código que no pasa por el router. Guarda el actor que lo invocó.
+
+Una fila `worker` o con origen vacío no se corrige. Una baja del worker sobre una fila `panel` o `api` la deja en `worker` y con motivo `baja`. Un alta con un motivo que no está en la lista blanca deja la fila no corregible. Ninguno de los dos caminos se revierte.
+
+La corrección es `POST /api/compliance/suppression/{id}/correction` con la cookie y `X-CSRF-Token`. El cuerpo es `{"motive": "texto", "evidence": "texto"}`. Los dos son obligatorios: si el motivo viene vacío, responde 422 y queda auditado. La fila se bloquea con `SELECT … FOR UPDATE` y se vuelve a leer. Solo se corrige si se cumplen las cuatro:
+
+1. `origen` es `panel` o `api`.
+2. El motivo guardado, en minúsculas, sin tildes y tratando igual el guion, el guion bajo y el espacio, es exactamente `error_operador`, `duplicado` o `prueba`. `Error-Operador` cuenta. Cualquier otro texto, incluido el vacío, es una baja y no se corrige.
+3. Hay un lead ligado y ese lead no tiene un mensaje entrante ni el evento `baja solicitada`. Si no se puede ligar, no se corrige.
 4. El owner escribió motivo y evidencia.
 
-Si se acepta, quedan `corrected_at` y `corrected_by` y deja de bloquear. Si el identificador estaba mal, no se revierte: se agrega el correcto con otro `POST /api/compliance/suppression`. Una baja del titular (respuesta, `/api/public/baja` o `/u/{token}`) no se corrige. Si llega después, la fila vuelve a bloquear.
+Si se acepta, quedan `corrected_at` y `corrected_by` y deja de bloquear. Si el identificador estaba mal, no se revierte: se agrega el correcto con otro alta.
 
-Un alta con `origen=titular` pide `canal` (`telefono`, `correo` u `otro`) y una nota. Queda en la auditoría con resultado `manual_titular`. Si viene `correo_origen`, se cierran ese correo, el correo del alta y el `place_id` del lead, si existe. Eso no se revierte.
+El alta del panel pide correo y/o `place_id`, canal (`telefono`, `otro_correo`, `presencial` u `otro`), fecha y hora de la solicitud, y motivo (si no viene, queda `baja`). Quién la cargó sale de la sesión y la fecha de carga es automática. Si el canal es `telefono` u `otro`, la nota es obligatoria y no debe llevar teléfono ni RUT. Si el canal es `otro_correo`, también se cierran el correo de origen y el `place_id` del lead, en una fila nueva o en una que ya existía. Eso queda en `suppression_corrections` con resultado `manual_titular` y no se revierte.
 
-Cada intento se inserta en `suppression_corrections`. No hay endpoint para editarla ni borrarla, y se guarda sin plazo. En Postgres un trigger rechaza `UPDATE`, `DELETE` y `TRUNCATE`. El downgrade falla si la tabla tiene filas. Si la auditoría de un rechazo no se puede escribir, la respuesta sigue siendo el 4xx y el log solo lleva el id y el tipo de error.
+Cada intento se inserta en `suppression_corrections`. No hay endpoint para editarla ni borrarla, y se guarda sin plazo. En Postgres un trigger rechaza `UPDATE`, `DELETE` y `TRUNCATE`. El downgrade de esa tabla falla si tiene filas. El de `origen` solo saca la columna. Si la auditoría de un rechazo no se puede escribir, la respuesta sigue siendo el 4xx y el log solo lleva el id y el tipo de error.
 
-La carrera entre corrección y baja se prueba en Postgres, no en el CI:
+Dos altas del mismo valor se resuelven con `INSERT` y, si choca la clave, un `SELECT … FOR UPDATE`. La baja del worker gana. Dos bajas toman los locks en orden de tipo y valor, y reintentan hasta tres veces si hay deadlock. Esas transacciones usan `SET LOCAL lock_timeout`. El IMAP lee con `BODY.PEEK` y marca `\Seen` solo después del commit.
+
+La carrera se corre en el job `postgres-restore` del CI, sobre una base `carrera` nueva. En local:
 
 ```bash
 TEST_DATABASE_URL=postgresql+psycopg://USUARIO@127.0.0.1:5432/NOMBRE \

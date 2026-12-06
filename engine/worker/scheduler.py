@@ -22,14 +22,19 @@ TZ = "America/Santiago"
 
 def run_job(name: str) -> None:
     clock = SystemClock()
+    ports = build_default_ports()
     with session_scope() as session:
         ctx = JobContext(
             session=session,
             clock=clock,
             rng=random.Random(),
-            ports=build_default_ports(),
+            ports=ports,
         )
         execute(name, JOBS[name], ctx)
+    if name == "inbound_poll":
+        marcar = getattr(ports.inbound, "acknowledge", None)
+        if callable(marcar):
+            marcar()
 
 
 def build_scheduler(owner: str) -> BlockingScheduler:

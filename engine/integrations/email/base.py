@@ -21,6 +21,7 @@ class InboundMail(BaseModel):
     subject: str
     text: str
     in_reply_to: str | None = None
+    uid: str = ""
 
 
 class TransactionalEmail(Protocol):

@@ -16,7 +16,12 @@ import { cardClass, ghostButtonClass, inputClass, primaryButtonClass } from '../
 import { PageHeader } from '../components/PageHeader'
 import { QueryState } from '../components/QueryState'
 
-const KINDS = ['email', 'domain', 'instagram', 'linkedin', 'phone']
+const CANALES = [
+  { value: 'telefono', label: 'Teléfono' },
+  { value: 'otro_correo', label: 'Otro correo' },
+  { value: 'presencial', label: 'Presencial' },
+  { value: 'otro', label: 'Otro' },
+]
 const REQUEST_STATUSES = ['open', 'done', 'rejected']
 
 export const Route = createFileRoute('/compliance')({
@@ -39,14 +44,31 @@ function CompliancePage() {
 function SuppressionSection() {
   const queryClient = useQueryClient()
   const query = useQuery({ queryKey: ['suppression'], queryFn: fetchSuppression })
-  const [kind, setKind] = useState('email')
-  const [value, setValue] = useState('')
-  const [reason, setReason] = useState('')
+  const [email, setEmail] = useState('')
+  const [placeId, setPlaceId] = useState('')
+  const [canal, setCanal] = useState('presencial')
+  const [solicitadoAt, setSolicitadoAt] = useState('')
+  const [reason, setReason] = useState('baja')
+  const [nota, setNota] = useState('')
+  const [correoOrigen, setCorreoOrigen] = useState('')
+  const notaObligatoria = canal === 'telefono' || canal === 'otro'
   const add = useMutation({
-    mutationFn: () => addSuppression({ kind, value: value.trim(), reason: reason.trim() }),
+    mutationFn: () =>
+      addSuppression({
+        email: email.trim(),
+        place_id: placeId.trim(),
+        canal,
+        solicitado_at: solicitadoAt,
+        reason: reason.trim() || 'baja',
+        nota: nota.trim(),
+        correo_origen: canal === 'otro_correo' ? correoOrigen.trim() : undefined,
+      }),
     onSuccess: async () => {
-      setValue('')
-      setReason('')
+      setEmail('')
+      setPlaceId('')
+      setReason('baja')
+      setNota('')
+      setCorreoOrigen('')
       toast.success('Supresión agregada')
       await queryClient.invalidateQueries({ queryKey: ['suppression'] })
     },
@@ -68,23 +90,41 @@ function SuppressionSection() {
         className={`${cardClass} grid gap-2`}
         onSubmit={(event) => {
           event.preventDefault()
-          if (!value.trim() || !reason.trim()) return
+          if (!email.trim() && !placeId.trim()) return
+          if (!solicitadoAt) return
+          if (notaObligatoria && !nota.trim()) return
+          if (canal === 'otro_correo' && !correoOrigen.trim()) return
           add.mutate()
         }}
       >
-        <select className={inputClass} value={kind} aria-label="Tipo" onChange={(event) => setKind(event.target.value)}>
-          {KINDS.map((item) => (
-            <option key={item} value={item}>
-              {item}
+        <input
+          className={inputClass}
+          value={email}
+          type="email"
+          placeholder="Correo"
+          aria-label="Correo"
+          onChange={(event) => setEmail(event.target.value)}
+        />
+        <input
+          className={inputClass}
+          value={placeId}
+          placeholder="place_id"
+          aria-label="Place id"
+          onChange={(event) => setPlaceId(event.target.value)}
+        />
+        <select className={inputClass} value={canal} aria-label="Canal" onChange={(event) => setCanal(event.target.value)}>
+          {CANALES.map((item) => (
+            <option key={item.value} value={item.value}>
+              {item.label}
             </option>
           ))}
         </select>
         <input
           className={inputClass}
-          value={value}
-          placeholder="Valor a suprimir"
-          aria-label="Valor"
-          onChange={(event) => setValue(event.target.value)}
+          value={solicitadoAt}
+          type="datetime-local"
+          aria-label="Fecha de la solicitud"
+          onChange={(event) => setSolicitadoAt(event.target.value)}
         />
         <input
           className={inputClass}
@@ -93,6 +133,23 @@ function SuppressionSection() {
           aria-label="Motivo"
           onChange={(event) => setReason(event.target.value)}
         />
+        <input
+          className={inputClass}
+          value={nota}
+          placeholder="Nota breve. No pongas teléfono ni RUT."
+          aria-label="Nota"
+          onChange={(event) => setNota(event.target.value)}
+        />
+        {canal === 'otro_correo' && (
+          <input
+            className={inputClass}
+            value={correoOrigen}
+            type="email"
+            placeholder="Correo de origen"
+            aria-label="Correo de origen"
+            onChange={(event) => setCorreoOrigen(event.target.value)}
+          />
+        )}
         <button type="submit" className={primaryButtonClass} disabled={add.isPending}>
           Agregar
         </button>

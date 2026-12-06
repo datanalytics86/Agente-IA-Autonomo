@@ -237,6 +237,10 @@ class Suppression(Base):
             "kind IN ('email', 'domain', 'phone', 'instagram', 'linkedin', 'lead')",
             name="ck_suppression_kind",
         ),
+        CheckConstraint(
+            "origen IS NULL OR origen IN ('worker', 'panel', 'api')",
+            name="ck_suppression_origen",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
