@@ -57,7 +57,7 @@ El camino que ya existe es la sesión del panel. En Configuración (`/config`), 
 
 ## Retención L1
 
-No está en el scheduler y no corre en producción sola. Vacía `body_text` de los mensajes de un lead que no es cliente cuando el último mensaje tiene más de 90 días. Conserva fecha, dirección y clasificación. No toca leads en `pagado`, `en_produccion`, `en_revision_cliente`, `entregado` o `postventa` (tampoco si quedaron en `revision` viniendo de ahí). No borra filas de supresión: quita el texto extra de `detail` y deja el hash, el motivo y la fecha.
+No está en el scheduler y no corre en producción sola. Vacía `body_text` de los mensajes de un lead que no es cliente cuando el último mensaje tiene más de 90 días. Conserva fecha, dirección y clasificación. Un mensaje que seguía `queued` pasa a `blocked`, para que no salga vacío si después se rearman los envíos. No toca leads en `pagado`, `en_produccion`, `en_revision_cliente`, `entregado` o `postventa` (tampoco si quedaron en `revision` viniendo de ahí). No borra filas de supresión: quita el texto extra de `detail` y deja el hash, el motivo y la fecha.
 
 Desde `engine`, primero el conteo y después la escritura:
 

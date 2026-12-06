@@ -42,12 +42,17 @@ def aplicar(session: Session, now: datetime, *, dry_run: bool) -> int:
         if ultimo is None or ultimo >= corte:
             continue
         for message in messages:
-            if not message.body_text and message.body_html is None:
+            vacio = not message.body_text and message.body_html is None
+            pendiente = message.status == "queued"
+            if vacio and not pendiente:
                 continue
             cambios += 1
-            if not dry_run:
-                message.body_text = ""
-                message.body_html = None
+            if dry_run:
+                continue
+            message.body_text = ""
+            message.body_html = None
+            if pendiente:
+                message.status = "blocked"
     for row in session.scalars(select(Suppression)).all():
         if not row.detail:
             continue

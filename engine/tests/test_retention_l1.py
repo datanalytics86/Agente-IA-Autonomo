@@ -203,3 +203,51 @@ def test_retencion_l1_purga_solo_lo_viejo_y_deja_la_supresion(session: Session) 
     assert job_outreach(ctx) == 0
     assert caja.sent == []
     assert MessageRepository(session).list(lead_id=destino.id)[0].status == "blocked"
+
+
+def test_retencion_l1_no_deja_enviable_un_queued_vacio(session: Session) -> None:
+    lead = _lead(
+        session,
+        business="Cola Vieja",
+        contact_email="cola@estudio.cl",
+        place_id="place-l1-cola",
+    )
+    cuando = AHORA - timedelta(days=91)
+    mensaje = Message(
+        lead_id=lead.id,
+        thread_id=lead.id,
+        direction="out",
+        channel="email_outreach",
+        sequence_step=1,
+        status="queued",
+        subject="propuesta",
+        body_text="todavía en cola",
+        body_html="<p>todavía en cola</p>",
+        intent="interes",
+        check_result={"approved": True, "clase": "outreach"},
+        created_at=cuando,
+        sent_at=None,
+        scheduled_at=cuando,
+    )
+    session.add(mensaje)
+    session.flush()
+    assert aplicar(session, AHORA, dry_run=False) == 1
+    assert mensaje.body_text == ""
+    assert mensaje.status == "blocked"
+    assert mensaje.direction == "out"
+    assert mensaje.intent == "interes"
+    assert mensaje.check_result == {"approved": True, "clase": "outreach"}
+    assert mensaje.created_at == cuando
+    caja = _Caja()
+    ports = build_default_ports()
+    ports.outreach = caja  # type: ignore[assignment]
+    ctx = JobContext(
+        session=session,
+        clock=FakeClock(datetime(2026, 6, 2, 10, 0, tzinfo=ZoneInfo("America/Santiago"))),
+        rng=random.Random(1),
+        ports=ports,
+        allow_send=True,
+    )
+    assert job_outreach(ctx) == 0
+    assert caja.sent == []
+    assert aplicar(session, AHORA, dry_run=False) == 0
