@@ -18,7 +18,7 @@ from db.session import create_all, reset_engine, session_scope
 from worker.clock import FakeClock
 from worker.defaults import build_default_ports
 from worker.ports import JobContext, SendResult
-from worker.retention_l1 import aplicar
+from worker.retention_l1 import aplicar, main
 from worker.sending import job_outreach
 
 AHORA = datetime(2026, 6, 1, tzinfo=UTC)
@@ -152,11 +152,11 @@ def test_retencion_l1_purga_solo_lo_viejo_y_deja_la_supresion(session: Session) 
     creada = baja.created_at
 
     detalle = baja.detail
-    assert aplicar(session, AHORA, dry_run=True) == 1
+    assert aplicar(session, AHORA) == 1
     assert cuerpo_viejo.body_text == "texto de hace 91 días"
     assert baja.detail == detalle
 
-    assert aplicar(session, AHORA, dry_run=False) == 1
+    assert aplicar(session, AHORA, apply=True) == 1
     assert cuerpo_viejo.body_text == ""
     assert cuerpo_viejo.body_html is None
     assert cuerpo_viejo.created_at == fecha
@@ -174,7 +174,7 @@ def test_retencion_l1_purga_solo_lo_viejo_y_deja_la_supresion(session: Session) 
     assert guardada.created_at == creada
     assert guardada.detail == detalle
 
-    assert aplicar(session, AHORA, dry_run=False) == 0
+    assert aplicar(session, AHORA, apply=True) == 0
     assert cuerpo_viejo.body_text == ""
     assert session.get(Suppression, baja.id) is not None
 
@@ -242,7 +242,7 @@ def test_retencion_l1_no_deja_enviable_un_queued_vacio(session: Session) -> None
     )
     session.add(mensaje)
     session.flush()
-    assert aplicar(session, AHORA, dry_run=False) == 1
+    assert aplicar(session, AHORA, apply=True) == 1
     assert mensaje.body_text == ""
     assert mensaje.status == "blocked"
     assert mensaje.direction == "out"
@@ -261,4 +261,28 @@ def test_retencion_l1_no_deja_enviable_un_queued_vacio(session: Session) -> None
     )
     assert job_outreach(ctx) == 0
     assert caja.sent == []
-    assert aplicar(session, AHORA, dry_run=False) == 0
+    assert aplicar(session, AHORA, apply=True) == 0
+
+
+def test_main_sin_apply_no_escribe_y_con_apply_purga(
+    session: Session, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lead = _lead(
+        session,
+        business="Estudio Main",
+        contact_email="main@estudio.cl",
+        place_id="place-l1-main",
+    )
+    mensaje = _mensaje(
+        session, lead, cuando=AHORA - timedelta(days=91), cuerpo="texto que main puede purgar"
+    )
+    session.commit()
+    assert main([]) == 0
+    assert "retencion-l1 conteo:" in capsys.readouterr().out
+    session.refresh(mensaje)
+    assert mensaje.body_text == "texto que main puede purgar"
+    session.commit()
+    assert main(["--apply"]) == 0
+    assert "retencion-l1 aplicado:" in capsys.readouterr().out
+    session.refresh(mensaje)
+    assert mensaje.body_text == ""

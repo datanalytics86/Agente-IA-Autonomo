@@ -27,7 +27,7 @@ def _ultimo(messages: list[Message]) -> datetime | None:
     return max(momentos)
 
 
-def aplicar(session: Session, now: datetime, *, dry_run: bool) -> int:
+def aplicar(session: Session, now: datetime, *, apply: bool = False) -> int:
     """Vacía body_text y body_html si el último mensaje del lead tiene más de 90 días.
 
     No toca leads cliente ni filas de supresión.
@@ -48,14 +48,14 @@ def aplicar(session: Session, now: datetime, *, dry_run: bool) -> int:
             if vacio and not pendiente:
                 continue
             cambios += 1
-            if dry_run:
+            if not apply:
                 continue
             if pendiente:
                 patch_fields(session, message, body_text="", body_html=None, status="blocked")
                 continue
             message.body_text = ""
             message.body_html = None
-    if cambios and not dry_run:
+    if cambios and apply:
         session.flush()
     return cambios
 
@@ -63,14 +63,14 @@ def aplicar(session: Session, now: datetime, *, dry_run: bool) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Retención L1. No corre sola.")
     parser.add_argument(
-        "--dry-run",
+        "--apply",
         action="store_true",
-        help="Solo cuenta qué cambiaría. No escribe.",
+        help="Escribe. Sin este flag solo cuenta.",
     )
     args = parser.parse_args(argv)
     with session_scope() as session:
-        cambios = aplicar(session, datetime.now(UTC), dry_run=args.dry_run)
-    modo = "dry-run" if args.dry_run else "aplicado"
+        cambios = aplicar(session, datetime.now(UTC), apply=args.apply)
+    modo = "aplicado" if args.apply else "conteo"
     print(f"retencion-l1 {modo}: {cambios}")
     return 0
 

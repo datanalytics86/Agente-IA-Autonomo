@@ -59,11 +59,27 @@ El camino que ya existe es la sesión del panel. En Configuración (`/config`), 
 
 No está en el scheduler y no corre en producción sola. Solo vacía `messages.body_text` y `messages.body_html` de un lead que no es cliente cuando el último mensaje tiene más de 90 días. Conserva fecha, dirección y clasificación. Un mensaje que seguía `queued` pasa a `blocked`, para que no salga vacío si después se rearman los envíos. No toca leads en `pagado`, `en_produccion`, `en_revision_cliente`, `entregado` o `postventa` (tampoco si quedaron en `revision` viniendo de ahí). No toca supresiones: el texto de `detail` es evidencia y solo lo borra `erase_personal_data`.
 
-Desde `engine`, primero el conteo y después la escritura:
+Desde `engine`, primero el conteo. Sin flags no escribe:
 
 ```bash
-python -m worker.retention_l1 --dry-run
 python -m worker.retention_l1
+```
+
+Después, un backup de la base. El comando es el de `infra/scripts/backup.sh`, sin contraseña en la línea: si `PGPASSWORD` hace falta, queda en el entorno y no en el comando.
+
+```bash
+mkdir -p ./backups
+pg_dump --format=custom --file="./backups/agencia-antes-l1.dump" \
+  --host="${PGHOST:-localhost}" \
+  --port="${PGPORT:-5432}" \
+  --username="${PGUSER:-agencia}" \
+  --dbname="${PGDATABASE:-agencia}"
+```
+
+Recién después, la escritura:
+
+```bash
+python -m worker.retention_l1 --apply
 ```
 
 ## Simulación
