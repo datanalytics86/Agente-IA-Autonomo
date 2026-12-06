@@ -1,0 +1,205 @@
+"""Retención L1: cuerpos viejos, clientes intactos y supresión permanente."""
+
+from __future__ import annotations
+
+import random
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy.orm import Session
+
+from core.config import reset_settings
+from core.suppression import is_suppressed
+from db.models import Lead, Message, Suppression
+from db.repositories import LeadRepository, MessageRepository, SuppressionRepository
+from db.session import create_all, reset_engine, session_scope
+from worker.clock import FakeClock
+from worker.defaults import build_default_ports
+from worker.ports import JobContext, SendResult
+from worker.retention_l1 import aplicar
+from worker.sending import job_outreach
+
+AHORA = datetime(2026, 6, 1, tzinfo=UTC)
+
+
+class _Caja:
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    def send(
+        self,
+        message_id: str,
+        to: str,
+        subject: str,
+        text: str,
+        html: str,
+        *,
+        lead_id: str = "",
+    ) -> SendResult:
+        self.sent.append(to)
+        return SendResult(status="sent", provider_message_id=f"m-{message_id}")
+
+
+@pytest.fixture
+def session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> object:
+    url = f"sqlite:///{(tmp_path / 'retencion.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("AGENCY_NAME", "Agencia Andina")
+    reset_settings()
+    reset_engine()
+    create_all()
+    with session_scope() as current:
+        yield current
+    reset_settings()
+    reset_engine()
+
+
+def _lead(session: Session, **overrides: object) -> Lead:
+    data: dict[str, object] = {
+        "source": "outbound_demo",
+        "business": "Café Andes",
+        "category": "cafeteria",
+        "city": "Santiago",
+        "commune": "Providencia",
+        "opportunity_score": 80,
+        "status": "enviado",
+        "estimated_value_clp": 350_000,
+        "high_value": False,
+        "tone": "tu",
+        "contact_email": "cafe@andes-ejemplo.cl",
+    }
+    data.update(overrides)
+    return LeadRepository(session).add(Lead(**data))
+
+
+def _mensaje(session: Session, lead: Lead, *, cuando: datetime, cuerpo: str) -> Message:
+    row = Message(
+        lead_id=lead.id,
+        thread_id=lead.id,
+        direction="out",
+        channel="email_outreach",
+        sequence_step=1,
+        status="sent",
+        subject="propuesta",
+        body_text=cuerpo,
+        body_html=f"<p>{cuerpo}</p>",
+        intent="interes",
+        check_result={"approved": True, "clase": "outreach"},
+        created_at=cuando,
+        sent_at=cuando,
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def test_retencion_l1_purga_solo_lo_viejo_y_deja_la_supresion(session: Session) -> None:
+    viejo = _lead(
+        session,
+        business="Estudio Viejo",
+        contact_email="viejo@estudio.cl",
+        place_id="place-l1-viejo",
+    )
+    reciente = _lead(
+        session,
+        business="Estudio Reciente",
+        contact_email="reciente@estudio.cl",
+        place_id="place-l1-reciente",
+    )
+    cliente = _lead(
+        session,
+        status="pagado",
+        business="Cliente Pago",
+        contact_email="cliente@estudio.cl",
+        place_id="place-l1-cliente",
+    )
+    cuerpo_viejo = _mensaje(
+        session, viejo, cuando=AHORA - timedelta(days=91), cuerpo="texto de hace 91 días"
+    )
+    cuerpo_reciente = _mensaje(
+        session, reciente, cuando=AHORA - timedelta(days=89), cuerpo="texto de hace 89 días"
+    )
+    cuerpo_cliente = _mensaje(
+        session, cliente, cuando=AHORA - timedelta(days=91), cuerpo="texto del cliente"
+    )
+    fecha = cuerpo_viejo.created_at
+    direccion = cuerpo_viejo.direction
+    estado = cuerpo_viejo.status
+    intent = cuerpo_viejo.intent
+    clase = dict(cuerpo_viejo.check_result or {})
+
+    baja = SuppressionRepository(session).add(
+        "email",
+        "baja@estudio.cl",
+        reason="baja",
+        source="baja",
+    )
+    baja.detail = "BAJA. Me llamo Ana y no escriban más."
+    session.flush()
+    hash_baja = baja.value_hash
+    motivo = baja.reason
+    creada = baja.created_at
+
+    assert aplicar(session, AHORA, dry_run=True) == 2
+    assert cuerpo_viejo.body_text == "texto de hace 91 días"
+    assert baja.detail is not None
+
+    assert aplicar(session, AHORA, dry_run=False) == 2
+    assert cuerpo_viejo.body_text == ""
+    assert cuerpo_viejo.body_html is None
+    assert cuerpo_viejo.created_at == fecha
+    assert cuerpo_viejo.direction == direccion
+    assert cuerpo_viejo.status == estado
+    assert cuerpo_viejo.intent == intent
+    assert cuerpo_viejo.check_result == clase
+    assert cuerpo_reciente.body_text == "texto de hace 89 días"
+    assert cuerpo_cliente.body_text == "texto del cliente"
+    guardada = session.get(Suppression, baja.id)
+    assert guardada is not None
+    assert guardada.value_hash == hash_baja
+    assert guardada.reason == motivo
+    assert guardada.created_at == creada
+    assert guardada.detail is None
+
+    assert aplicar(session, AHORA, dry_run=False) == 0
+    assert cuerpo_viejo.body_text == ""
+    assert session.get(Suppression, baja.id) is not None
+
+    destino = _lead(
+        session,
+        business="Estudio Baja",
+        contact_email="baja@estudio.cl",
+        place_id="place-l1-baja",
+    )
+    assert is_suppressed(session, destino) is True
+    MessageRepository(session).add(
+        Message(
+            lead_id=destino.id,
+            thread_id=destino.id,
+            direction="out",
+            channel="email_outreach",
+            sequence_step=1,
+            status="queued",
+            subject="hola",
+            body_text="otro envío",
+            body_html="<p>otro envío</p>",
+            check_result={"approved": True},
+            scheduled_at=datetime(2026, 3, 3, 12, 0, tzinfo=UTC),
+            created_at=AHORA,
+        )
+    )
+    caja = _Caja()
+    ports = build_default_ports()
+    ports.outreach = caja  # type: ignore[assignment]
+    ctx = JobContext(
+        session=session,
+        clock=FakeClock(datetime(2026, 3, 3, 10, 0, tzinfo=ZoneInfo("America/Santiago"))),
+        rng=random.Random(1),
+        ports=ports,
+        allow_send=True,
+    )
+    assert job_outreach(ctx) == 0
+    assert caja.sent == []
+    assert MessageRepository(session).list(lead_id=destino.id)[0].status == "blocked"
