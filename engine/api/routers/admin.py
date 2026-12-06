@@ -228,8 +228,15 @@ def suppression_list(session: Db) -> list[dict[str, Any]]:
 
 
 @router.post("/api/compliance/suppression", status_code=201)
-def suppression_add(payload: SuppressionIn, session: Db) -> dict[str, str]:
-    return add_suppression(session, payload.kind, payload.value, payload.reason)
+def suppression_add(payload: SuppressionIn, session: Db, user: AuthUser) -> dict[str, str]:
+    return add_suppression(
+        session,
+        payload.kind,
+        payload.value,
+        payload.reason,
+        origen=payload.origen,
+        actor_email=user.email,
+    )
 
 
 @router.delete("/api/compliance/suppression", status_code=204)

@@ -324,15 +324,9 @@ def clean_opt_out_text(text: str | None) -> str | None:
     return body[:_DETAIL_MAX]
 
 
-_OPT_OUT_DEL_TITULAR = frozenset({"baja", "opt-out", "opt_out"})
-
-
 def es_baja_del_titular(row: Suppression) -> bool:
-    """True si la fila es un opt-out del titular y no se puede corregir."""
-    reason = (row.reason or "").strip().lower()
-    if reason in _OPT_OUT_DEL_TITULAR:
-        return True
-    return (row.source or "").strip().lower() != "admin"
+    """Solo origen=operador se corrige. Sin origen, o cualquier otro valor, es del titular."""
+    return (row.origen or "").strip().lower() != "operador"
 
 
 def _store(
@@ -355,6 +349,7 @@ def _store(
     if before is None:
         row.count = 1
         row.last_at = row.created_at
+        row.origen = "titular"
         if keep_text and detail is not None:
             row.detail = detail
         return row
@@ -365,6 +360,7 @@ def _store(
         row.corrected_by = None
         row.reason = reason
         row.source = channel
+        row.origen = "titular"
         if keep_text and detail is not None:
             row.detail = detail
     return row

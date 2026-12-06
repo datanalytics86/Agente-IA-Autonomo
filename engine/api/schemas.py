@@ -318,6 +318,7 @@ class SuppressionIn(BaseModel):
     kind: str
     value: str
     reason: str
+    origen: str | None = None
 
     @field_validator("kind", "value", "reason")
     @classmethod

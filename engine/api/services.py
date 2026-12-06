@@ -73,6 +73,7 @@ from db.repositories import (
     SuppressionRepository,
     _start_of_local_day,
 )
+from db.session import session_scope
 from integrations.email.base import build_transactional_email
 from integrations.hosting.base import copy_site, project_slug, resolve_sites_dir
 
@@ -1142,13 +1143,30 @@ def list_suppression(session: Session) -> list[dict[str, Any]]:
             "value_hash": row.value_hash,
             "reason": row.reason,
             "source": row.source,
+            "origen": row.origen or "titular",
+            "corrected_at": row.corrected_at.isoformat() if row.corrected_at else None,
             "created_at": row.created_at.isoformat(),
         }
         for row in rows
     ]
 
 
-def add_suppression(session: Session, kind: str, value: str, reason: str) -> dict[str, str]:
+def _origen_de_alta(raw: str | None) -> str:
+    marca = (raw or "").strip().lower()
+    if marca not in {"", "titular", "operador"}:
+        raise ApiError(422, "validation_error", "origen inválido")
+    return marca or "titular"
+
+
+def add_suppression(
+    session: Session,
+    kind: str,
+    value: str,
+    reason: str,
+    *,
+    origen: str | None = None,
+    actor_email: str = "",
+) -> dict[str, str]:
     if kind not in CONTACT_KINDS:
         raise ApiError(422, "validation_error", "kind de supresión desconocido")
     if kind == "domain":
@@ -1161,8 +1179,36 @@ def add_suppression(session: Session, kind: str, value: str, reason: str) -> dic
             raise ApiError(422, "validation_error", "sufijo público")
         if is_shared_host(value):
             raise ApiError(422, "validation_error", "el dominio es compartido")
-    row = SuppressionRepository(session).add(kind, value, reason=reason, source="admin")
+    marca = _origen_de_alta(origen)
+    repo = SuppressionRepository(session)
+    existing = repo.find(kind, value)
+    if existing is not None and existing.corrected_at is not None:
+        existing.corrected_at = None
+        existing.corrected_by = None
+        existing.origen = marca
+        existing.reason = reason
+        existing.source = "admin"
+        existing.count = int(existing.count or 1) + 1
+        existing.last_at = datetime.now(UTC)
+        _auditar_correccion(
+            session,
+            suppression_id=existing.id,
+            actor_email=actor_email,
+            motive="realta",
+            evidence="",
+            result="reactivated",
+        )
+        return {"id": existing.id, "value_hash": existing.value_hash}
+    if existing is not None:
+        return {"id": existing.id, "value_hash": existing.value_hash}
+    row = repo.add(kind, value, reason=reason, source="admin")
+    row.origen = marca
     return {"id": row.id, "value_hash": row.value_hash}
+
+
+_ID_MAX = 64
+_EVIDENCE_MAX = 4_000
+_MOTIVE_MAX = 500
 
 
 def _auditar_correccion(
@@ -1178,12 +1224,31 @@ def _auditar_correccion(
         SuppressionCorrection(
             suppression_id=suppression_id,
             actor_email=actor_email,
-            motive=motive,
-            evidence=evidence,
+            motive=motive[:_MOTIVE_MAX],
+            evidence=evidence[:_EVIDENCE_MAX],
             result=result,
         )
     )
     session.flush()
+
+
+def _auditar_rechazo(
+    *,
+    suppression_id: str,
+    actor_email: str,
+    motive: str,
+    evidence: str,
+) -> None:
+    """Otra conexión: no arrastra writes pendientes de la petición."""
+    with session_scope() as otra:
+        _auditar_correccion(
+            otra,
+            suppression_id=suppression_id[:_ID_MAX],
+            actor_email=actor_email,
+            motive=motive,
+            evidence=evidence,
+            result="rejected",
+        )
 
 
 def correct_suppression(
@@ -1197,18 +1262,36 @@ def correct_suppression(
     """Marca una supresión de operador como corregida. No borra la fila."""
     texto = evidence.strip()
     motivo = motive.strip() or "error del operador"
+    if len(row_id) > _ID_MAX:
+        raise ApiError(422, "validation_error", "id inválido")
+    if len(texto) > _EVIDENCE_MAX:
+        session.rollback()
+        _auditar_rechazo(
+            suppression_id=row_id,
+            actor_email=actor_email,
+            motive=motivo,
+            evidence="",
+        )
+        raise ApiError(422, "validation_error", "la evidencia es demasiado larga")
+    if len(motivo) > _MOTIVE_MAX:
+        session.rollback()
+        _auditar_rechazo(
+            suppression_id=row_id,
+            actor_email=actor_email,
+            motive="",
+            evidence="",
+        )
+        raise ApiError(422, "validation_error", "el motivo es demasiado largo")
     row = session.get(Suppression, row_id)
 
     def rechazar(status: int, code: str, message: str) -> NoReturn:
-        _auditar_correccion(
-            session,
+        session.rollback()
+        _auditar_rechazo(
             suppression_id=row_id,
             actor_email=actor_email,
             motive=motivo,
             evidence=texto,
-            result="rejected",
         )
-        session.commit()
         raise ApiError(status, code, message)
 
     if row is None:

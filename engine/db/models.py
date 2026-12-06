@@ -250,6 +250,7 @@ class Suppression(Base):
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
     corrected_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     corrected_by: Mapped[str | None] = mapped_column(String(320))
+    origen: Mapped[str | None] = mapped_column(String(16))
 
 
 class SuppressionCorrection(Base):

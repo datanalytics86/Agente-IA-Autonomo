@@ -34,6 +34,13 @@ FOR EACH ROW
 EXECUTE FUNCTION suppression_corrections_reject_write()
 """
 
+_TRUNCATE = """
+CREATE TRIGGER suppression_corrections_no_truncate
+BEFORE TRUNCATE ON suppression_corrections
+FOR EACH STATEMENT
+EXECUTE FUNCTION suppression_corrections_reject_write()
+"""
+
 
 def upgrade() -> None:
     with op.batch_alter_table("suppression") as batch:
@@ -53,10 +60,23 @@ def upgrade() -> None:
     if op.get_bind().dialect.name == "postgresql":
         op.execute(sa.text(_REJECT))
         op.execute(sa.text(_TRIGGER))
+        op.execute(sa.text(_TRUNCATE))
 
 
 def downgrade() -> None:
-    if op.get_bind().dialect.name == "postgresql":
+    bind = op.get_bind()
+    filas = bind.execute(sa.text("SELECT count(*) FROM suppression_corrections")).scalar_one()
+    if filas:
+        raise RuntimeError(
+            "suppression_corrections tiene filas; el downgrade no borra la auditoría"
+        )
+    if bind.dialect.name == "postgresql":
+        op.execute(
+            sa.text(
+                "DROP TRIGGER IF EXISTS suppression_corrections_no_truncate "
+                "ON suppression_corrections"
+            )
+        )
         op.execute(
             sa.text(
                 "DROP TRIGGER IF EXISTS suppression_corrections_no_write ON suppression_corrections"
