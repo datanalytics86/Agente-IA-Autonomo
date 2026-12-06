@@ -1158,6 +1158,13 @@ def _origen_de_alta(raw: str | None) -> str:
     return marca or "titular"
 
 
+def _origen_resultante(actual: str | None, nuevo: str) -> str:
+    """Nunca baja de titular a operador."""
+    if (actual or "").strip().lower() == "operador" and nuevo == "operador":
+        return "operador"
+    return "titular"
+
+
 def add_suppression(
     session: Session,
     kind: str,
@@ -1185,7 +1192,7 @@ def add_suppression(
     if existing is not None and existing.corrected_at is not None:
         existing.corrected_at = None
         existing.corrected_by = None
-        existing.origen = marca
+        existing.origen = _origen_resultante(existing.origen, marca)
         existing.reason = reason
         existing.source = "admin"
         existing.count = int(existing.count or 1) + 1
@@ -1200,6 +1207,19 @@ def add_suppression(
         )
         return {"id": existing.id, "value_hash": existing.value_hash}
     if existing is not None:
+        if marca == "titular" and (existing.origen or "").strip().lower() == "operador":
+            existing.origen = "titular"
+            existing.reason = reason
+            existing.count = int(existing.count or 1) + 1
+            existing.last_at = datetime.now(UTC)
+            _auditar_correccion(
+                session,
+                suppression_id=existing.id,
+                actor_email=actor_email,
+                motive="alta titular",
+                evidence="",
+                result="promoted",
+            )
         return {"id": existing.id, "value_hash": existing.value_hash}
     row = repo.add(kind, value, reason=reason, source="admin")
     row.origen = marca

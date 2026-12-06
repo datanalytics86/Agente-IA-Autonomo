@@ -661,6 +661,73 @@ def test_motivo_libre_sin_origen_operador_no_se_corrige(client: TestClient, reas
         assert fila.corrected_at is None
 
 
+def test_alta_titular_sube_operador_y_no_al_reves(client: TestClient) -> None:
+    from core.suppression import is_suppressed
+    from db.models import Suppression, SuppressionCorrection
+
+    headers = _login(client)
+    operador = client.post(
+        "/api/compliance/suppression",
+        headers=headers,
+        json={
+            "kind": "email",
+            "value": "sube@estudio.cl",
+            "reason": "manual",
+            "origen": "operador",
+        },
+    )
+    assert operador.status_code == 201, operador.text
+    row_id = operador.json()["id"]
+    titular = client.post(
+        "/api/compliance/suppression",
+        headers=headers,
+        json={"kind": "email", "value": "sube@estudio.cl", "reason": "unsubscribe"},
+    )
+    assert titular.status_code == 201, titular.text
+    negada = client.post(
+        f"/api/compliance/suppression/{row_id}/correction",
+        headers=headers,
+        json={"evidence": "ya es del titular"},
+    )
+    assert negada.status_code == 422
+    assert negada.json()["error"]["message"] == "un opt-out del titular no se corrige"
+    with session_scope() as session:
+        fila = session.get(Suppression, row_id)
+        assert fila is not None
+        assert fila.origen == "titular"
+        assert fila.reason == "unsubscribe"
+        ficha = type("Ficha", (), {"contact_email": "sube@estudio.cl"})()
+        assert is_suppressed(session, ficha) is True
+        assert any(
+            item.result == "promoted" and item.suppression_id == row_id
+            for item in session.scalars(select(SuppressionCorrection))
+        )
+
+    primero = client.post(
+        "/api/compliance/suppression",
+        headers=headers,
+        json={"kind": "email", "value": "queda@estudio.cl", "reason": "manual"},
+    )
+    assert primero.status_code == 201, primero.text
+    queda_id = primero.json()["id"]
+    despues = client.post(
+        "/api/compliance/suppression",
+        headers=headers,
+        json={
+            "kind": "email",
+            "value": "queda@estudio.cl",
+            "reason": "manual",
+            "origen": "operador",
+        },
+    )
+    assert despues.status_code == 201, despues.text
+    assert despues.json()["id"] == queda_id
+    with session_scope() as session:
+        fila = session.get(Suppression, queda_id)
+        assert fila is not None
+        assert fila.origen == "titular"
+
+
 def test_fila_existente_sin_origen_no_se_corrige(client: TestClient) -> None:
     from db.models import Suppression
     from db.normalize import contact_hash
