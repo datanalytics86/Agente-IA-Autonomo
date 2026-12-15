@@ -292,6 +292,19 @@ class SendPause(Base):
     last_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
 
 
+class PauseKey(Base):
+    """Huella de un correo ya visto. El hash no es la dirección y la fila no se borra."""
+
+    __tablename__ = "pause_keys"
+    __table_args__ = (UniqueConstraint("key_hash", name="uq_pause_keys_key_hash"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    key_hash: Mapped[str] = mapped_column(String(64))
+    pause_id: Mapped[str | None] = mapped_column(String(64))
+    group_id: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+
+
 class DataRequest(Base):
     __tablename__ = "data_requests"
 

@@ -558,20 +558,47 @@ def _dominio_de_sitio(site: str, mail_host: str) -> str:
     return bare_site
 
 
+def _dominio_de_envio() -> str:
+    """Host de outreach_from. Un compartido no se trata como dominio propio."""
+    from core.config import get_settings
+
+    texto = str(get_settings().outreach_from or "").strip()
+    if "<" in texto and ">" in texto:
+        texto = texto.split("<", 1)[1].split(">", 1)[0].strip()
+    if "@" not in texto or any(char.isspace() for char in texto):
+        return ""
+    host = normalize_host(texto.split("@", 1)[1])
+    if not host or is_shared_host(host):
+        return ""
+    return host
+
+
+def _es_dominio_propio(host: str) -> bool:
+    """El dominio de envío y sus subdominios no se cierran con una baja."""
+    dominio = _dominio_de_envio()
+    if not dominio:
+        return False
+    actual = normalize_host(host)
+    return actual == dominio or actual.endswith("." + dominio)
+
+
 def dominios_de_baja(lead: object) -> list[str]:
-    """Dominios que cerraría una baja de este lead. Un compartido no entra."""
+    """Dominios que cerraría una baja de este lead. Un compartido no entra.
+
+    El dominio de outreach_from y sus subdominios se tratan como compartidos.
+    """
     email = normalize_email(str(getattr(lead, "contact_email", None) or ""))
     host = normalize_host(email.split("@", 1)[1]) if "@" in email else ""
     dominios: list[str] = []
     if host and not is_shared_host(host):
         host = _sin_prefijo_de_correo(host)
-        if host and not es_sufijo_publico(host):
+        if host and not es_sufijo_publico(host) and not _es_dominio_propio(host):
             dominios.append(host)
     site = _dominio_de_sitio(
         normalize_host(str(getattr(lead, "website_url", None) or "")),
         host,
     )
-    if site and site not in dominios:
+    if site and site not in dominios and not _es_dominio_propio(site):
         dominios.append(site)
     return dominios
 

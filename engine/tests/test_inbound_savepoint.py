@@ -304,3 +304,64 @@ def test_downgrade_de_grupo_no_borra_en_postgres(monkeypatch: pytest.MonkeyPatch
         assert grupo == "grupo-1"
     finally:
         _borrar(nombre)
+
+
+def test_downgrade_de_clave_no_borra_en_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from sqlalchemy import inspect
+
+    nombre, url = _base_nueva()
+    monkeypatch.setenv("DATABASE_URL", url)
+    env = os.environ.copy()
+    engine_dir = Path(__file__).resolve().parents[1]
+
+    def alembic(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "alembic", *args],
+            cwd=engine_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    try:
+        subida = alembic("upgrade", "head")
+        assert subida.returncode == 0, subida.stderr + subida.stdout
+        motor = create_engine(url)
+        with motor.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO pause_keys (id, key_hash, pause_id, group_id, created_at) "
+                    "VALUES ('k1', 'abc123', 'p1', 'grupo-1', '2026-03-02 15:00:00+00')"
+                )
+            )
+            cabeza = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+        motor.dispose()
+        bajada = alembic("downgrade", "a9e5c2d18b40")
+        assert bajada.returncode != 0
+        assert "no las borra" in bajada.stderr + bajada.stdout
+        motor = create_engine(url)
+        with motor.connect() as conn:
+            huella = conn.execute(
+                text("SELECT key_hash FROM pause_keys WHERE id = 'k1'")
+            ).scalar_one()
+            version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+        motor.dispose()
+        assert huella == "abc123"
+        assert version == cabeza
+        motor = create_engine(url)
+        with motor.begin() as conn:
+            conn.execute(text("DELETE FROM pause_keys"))
+        motor.dispose()
+        vacia = alembic("downgrade", "a9e5c2d18b40")
+        assert vacia.returncode == 0, vacia.stderr + vacia.stdout
+        motor = create_engine(url)
+        nombres = set(inspect(motor).get_table_names())
+        motor.dispose()
+        assert "pause_keys" not in nombres
+    finally:
+        _borrar(nombre)

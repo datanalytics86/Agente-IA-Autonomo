@@ -796,3 +796,52 @@ def test_downgrade_de_grupo_no_borra(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     columnas = {col["name"] for col in inspect(engine).get_columns("send_pauses")}
     engine.dispose()
     assert "group_id" not in columnas
+
+
+def test_downgrade_de_clave_no_borra(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    url = f"sqlite:///{(tmp_path / 'clave-down.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    env = os.environ.copy()
+
+    def alembic(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "alembic", *args],
+            cwd=ENGINE,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    subida = alembic("upgrade", "head")
+    assert subida.returncode == 0, subida.stderr + subida.stdout
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO pause_keys (id, key_hash, pause_id, group_id, created_at) "
+                "VALUES ('k1', 'abc123', 'p1', 'grupo-1', '2026-03-02 15:00:00')"
+            )
+        )
+        cabeza = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+    engine.dispose()
+    bajada = alembic("downgrade", "a9e5c2d18b40")
+    assert bajada.returncode != 0
+    assert "no las borra" in bajada.stderr + bajada.stdout
+    engine = create_engine(url)
+    with engine.connect() as conn:
+        huella = conn.execute(text("SELECT key_hash FROM pause_keys WHERE id = 'k1'")).scalar_one()
+        version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+    engine.dispose()
+    assert huella == "abc123"
+    assert version == cabeza
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM pause_keys"))
+    engine.dispose()
+    vacia = alembic("downgrade", "a9e5c2d18b40")
+    assert vacia.returncode == 0, vacia.stderr + vacia.stdout
+    engine = create_engine(url)
+    nombres = set(inspect(engine).get_table_names())
+    engine.dispose()
+    assert "pause_keys" not in nombres
