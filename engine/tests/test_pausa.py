@@ -1096,6 +1096,18 @@ def test_reentrega_tras_levantar_no_abre_pausa(session: Session) -> None:
     assert len(abiertas) == 2
 
 
+def _baja(session: Session, kind: str, valor: str) -> Suppression | None:
+    from db.normalize import contact_hash
+
+    digest = contact_hash(kind, valor)
+    return session.scalar(
+        select(Suppression).where(
+            Suppression.kind == kind,
+            Suppression.value_hash == digest,
+        )
+    )
+
+
 def test_erase_con_pausa_abierta_es_borrar_datos(session: Session) -> None:
     from api.errors import ApiError
     from api.services import correct_suppression
@@ -1119,18 +1131,41 @@ def test_erase_con_pausa_abierta_es_borrar_datos(session: Session) -> None:
     erase_personal_data(session, lead)
     assert lead.contact_email is None
     assert session.scalars(select(SendPause).where(SendPause.status == "abierta")).all() == []
-    bajas = list(session.scalars(select(Suppression)))
-    assert bajas
-    assert {fila.reason for fila in bajas} == {"borrar_datos"}
-    assert all(fila.origen == "worker" for fila in bajas)
+    correo = _baja(session, "email", "contacto@estudio-borra.cl")
+    lugar = _baja(session, "lead", "place-borra-datos")
+    dominio = _baja(session, "domain", "estudio-borra.cl")
+    assert correo is not None and correo.reason == "borrar_datos" and correo.origen == "worker"
+    assert lugar is not None and lugar.reason == "borrar_datos", "falta el place_id"
+    assert dominio is not None and dominio.reason == "borrar_datos", "falta el dominio"
     with pytest.raises(ApiError, match="solo se corrige un alta interna de la api"):
         correct_suppression(
             session,
-            bajas[0].id,
+            correo.id,
             actor_email="owner@example.com",
             evidence="no era",
             motive="error_operador",
         )
+
+
+def test_erase_de_gmail_no_cierra_el_dominio(session: Session) -> None:
+    from core.pausa import abrir
+    from core.suppression import erase_personal_data
+
+    lead = _lead(session, "borra@gmail.com", "place-borra-gmail", "Borra Gmail")
+    abrir(
+        session,
+        email="borra@gmail.com",
+        place_id="place-borra-gmail",
+        raw="pide borrar",
+        now=_AHORA,
+        lead_id=lead.id,
+    )
+    erase_personal_data(session, lead)
+    correo = _baja(session, "email", "borra@gmail.com")
+    lugar = _baja(session, "lead", "place-borra-gmail")
+    assert correo is not None and correo.reason == "borrar_datos"
+    assert lugar is not None and lugar.reason == "borrar_datos", "falta el place_id"
+    assert session.scalar(select(Suppression).where(Suppression.kind == "domain")) is None
 
 
 def test_erase_si_falla_no_deja_la_baja(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
