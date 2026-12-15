@@ -15,7 +15,7 @@ from core.config import get_settings
 from core.hitl import channel_should_pause, needs_value_review
 from core.states import TRANSITIONS, transition
 from core.suppression import es_organismo_publico, is_suppressed, record_opt_out, retirar_organismo
-from db.models import Lead, Message
+from db.models import Lead, Message, SendPause
 from db.repositories import (
     EventRepository,
     LeadRepository,
@@ -339,6 +339,13 @@ def apply_inbound(ctx: JobContext, mails: list[InboundMail]) -> int:
             nuevo = ""
         try:
             with ctx.session.begin_nested():
+                if nuevo and _leads_por_correo(ctx.session, nuevo):
+                    if mail.ilegible:
+                        _revisar_sin_correo_claro(ctx, mail, nuevo)
+                    elif _aplicar_correo(ctx, mail):
+                        handled += 1
+                    handled += 1 if mail.ilegible else 0
+                    continue
                 if nuevo and _es_propio(nuevo):
                     _registro_propio(ctx, mail)
                     handled += 1
@@ -346,10 +353,6 @@ def apply_inbound(ctx: JobContext, mails: list[InboundMail]) -> int:
                 if mail.ilegible or not nuevo:
                     _revisar_sin_correo_claro(ctx, mail, nuevo)
                     handled += 1
-                    continue
-                if _leads_por_correo(ctx.session, nuevo):
-                    if _aplicar_correo(ctx, mail):
-                        handled += 1
                     continue
                 _respuesta_ajena(ctx, mail, nuevo)
                 handled += 1
@@ -395,10 +398,10 @@ def _pausar_en(
     mail: InboundMail,
     group_id: str | None = None,
     crear: bool = True,
-) -> None:
+) -> SendPause | None:
     from core.pausa import abrir
 
-    abrir(
+    return abrir(
         ctx.session,
         email=email,
         place_id=place_id,
@@ -448,12 +451,20 @@ def _revisar_sin_correo_claro(ctx: JobContext, mail: InboundMail, nuevo: str) ->
     if not encontrados:
         encontrados = _leads_por_respuesta(ctx.session, mail)
     if encontrados:
+        ahora = ctx.clock.now()
         for lead in encontrados:
+            if _ya_llegó(ctx.session, mail, lead, ahora):
+                _pausa_lead_y_direccion(ctx, mail, lead, nuevo, crear=False)
+                continue
+            _anotar_llegada(ctx, mail, lead)
             _pausa_lead_y_direccion(ctx, mail, lead, nuevo)
+        return
+    if _ya_visto_sin_lead(ctx, mail, nuevo):
         return
     if not nuevo:
         logger.error("inbound sin remitente uid=%s", (mail.uid or "")[:64])
-    _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail)
+    fila = _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail)
+    _sellar_sin_lead(fila, mail, nuevo)
 
 
 def _anotar_llegada(ctx: JobContext, mail: InboundMail, lead: Lead) -> None:
@@ -477,7 +488,10 @@ def _respuesta_ajena(ctx: JobContext, mail: InboundMail, nuevo: str) -> None:
     """Otra dirección solo pausa. La baja queda para el vencimiento o /baja."""
     leads = _leads_por_respuesta(ctx.session, mail)
     if not leads:
-        _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail)
+        if _ya_visto_sin_lead(ctx, mail, nuevo):
+            return
+        fila = _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail)
+        _sellar_sin_lead(fila, mail, nuevo)
         return
     ahora = ctx.clock.now()
     for lead in leads:
@@ -494,6 +508,26 @@ def _pausar_correo(ctx: JobContext, mail: InboundMail) -> None:
     if "@" not in nuevo:
         nuevo = _from_de_cabecera(mail.raw or "")
     _revisar_sin_correo_claro(ctx, mail, nuevo if "@" in nuevo else "")
+
+
+def _marca_sin_lead(mail: InboundMail, email: str) -> str:
+    return _clave_de_correo(mail, email or "sin-remitente")
+
+
+def _ya_visto_sin_lead(ctx: JobContext, mail: InboundMail, email: str) -> bool:
+    marca = _marca_sin_lead(mail, email)
+    fila = ctx.session.scalar(select(SendPause).where(SendPause.excerpt == marca))
+    if fila is None:
+        return False
+    fila.count = int(fila.count or 1) + 1
+    fila.last_at = ctx.clock.now()
+    return True
+
+
+def _sellar_sin_lead(fila: SendPause | None, mail: InboundMail, email: str) -> None:
+    if fila is None or getattr(fila, "excerpt", None):
+        return
+    fila.excerpt = _marca_sin_lead(mail, email)
 
 
 def _ya_llegó(session: Session, mail: InboundMail, lead: Lead, now: datetime) -> bool:

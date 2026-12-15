@@ -256,3 +256,51 @@ def test_downgrade_de_extracto_es_atomico_en_postgres(monkeypatch: pytest.Monkey
         assert "lead_id" not in columnas
     finally:
         _borrar(nombre)
+
+
+def test_downgrade_de_grupo_no_borra_en_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    nombre, url = _base_nueva()
+    monkeypatch.setenv("DATABASE_URL", url)
+    env = os.environ.copy()
+    engine_dir = Path(__file__).resolve().parents[1]
+
+    def alembic(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "alembic", *args],
+            cwd=engine_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    try:
+        subida = alembic("upgrade", "head")
+        assert subida.returncode == 0, subida.stderr + subida.stdout
+        motor = create_engine(url)
+        with motor.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO send_pauses "
+                    "(id, raw_text, opened_at, due_at, status, count, last_at, group_id) "
+                    "VALUES ('g1', '', '2026-03-02 15:00:00+00', '2026-03-04 15:00:00+00', "
+                    "'abierta', 1, '2026-03-02 15:00:00+00', 'grupo-1')"
+                )
+            )
+        motor.dispose()
+        bajada = alembic("downgrade", "f7c2a1e04b56")
+        assert bajada.returncode != 0
+        assert "no lo borra" in bajada.stderr + bajada.stdout
+        motor = create_engine(url)
+        with motor.connect() as conn:
+            grupo = conn.execute(
+                text("SELECT group_id FROM send_pauses WHERE id = 'g1'")
+            ).scalar_one()
+        motor.dispose()
+        assert grupo == "grupo-1"
+    finally:
+        _borrar(nombre)

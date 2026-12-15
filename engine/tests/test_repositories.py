@@ -748,3 +748,53 @@ def test_downgrade_de_pausa_no_borra_extracto(
     assert "excerpt" not in columnas
     assert "actor_email" not in columnas
     assert "lead_id" not in columnas
+
+
+def test_downgrade_de_grupo_no_borra(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    url = f"sqlite:///{(tmp_path / 'grupo-down.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    env = os.environ.copy()
+
+    def alembic(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "alembic", *args],
+            cwd=ENGINE,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    subida = alembic("upgrade", "head")
+    assert subida.returncode == 0, subida.stderr + subida.stdout
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO send_pauses "
+                "(id, raw_text, opened_at, due_at, status, count, last_at, group_id) "
+                "VALUES ('g1', '', '2026-03-02 15:00:00', '2026-03-04 15:00:00', "
+                "'abierta', 1, '2026-03-02 15:00:00', 'grupo-1')"
+            )
+        )
+    engine.dispose()
+    bajada = alembic("downgrade", "f7c2a1e04b56")
+    assert bajada.returncode != 0
+    assert "no lo borra" in bajada.stderr + bajada.stdout
+    engine = create_engine(url)
+    with engine.connect() as conn:
+        grupo = conn.execute(text("SELECT group_id FROM send_pauses WHERE id = 'g1'")).scalar_one()
+    engine.dispose()
+    assert grupo == "grupo-1"
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM send_pauses"))
+    engine.dispose()
+    vacia = alembic("downgrade", "f7c2a1e04b56")
+    assert vacia.returncode == 0, vacia.stderr + vacia.stdout
+    engine = create_engine(url)
+    columnas = {col["name"] for col in inspect(engine).get_columns("send_pauses")}
+    engine.dispose()
+    assert "group_id" not in columnas
