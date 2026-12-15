@@ -558,6 +558,24 @@ def _dominio_de_sitio(site: str, mail_host: str) -> str:
     return bare_site
 
 
+def dominios_de_baja(lead: object) -> list[str]:
+    """Dominios que cerraría una baja de este lead. Un compartido no entra."""
+    email = normalize_email(str(getattr(lead, "contact_email", None) or ""))
+    host = normalize_host(email.split("@", 1)[1]) if "@" in email else ""
+    dominios: list[str] = []
+    if host and not is_shared_host(host):
+        host = _sin_prefijo_de_correo(host)
+        if host and not es_sufijo_publico(host):
+            dominios.append(host)
+    site = _dominio_de_sitio(
+        normalize_host(str(getattr(lead, "website_url", None) or "")),
+        host,
+    )
+    if site and site not in dominios:
+        dominios.append(site)
+    return dominios
+
+
 def _es_bloqueo(exc: BaseException) -> bool:
     texto = f"{type(exc).__name__} {exc}".lower()
     return "deadlock" in texto or "serialization" in texto or "40p01" in texto or "40001" in texto
@@ -641,13 +659,8 @@ def _grabar_baja(
                     continue
                 vistos.add(other_email)
                 objetivos.append(("email", other_email, None, False))
-    elif host:
-        host = _sin_prefijo_de_correo(host)
-        if host and not es_sufijo_publico(host):
-            objetivos.append(("domain", host, None, False))
-    site = _dominio_de_sitio(normalize_host(getattr(lead, "website_url", None) or ""), host)
-    if site:
-        objetivos.append(("domain", site, None, False))
+    for dominio in dominios_de_baja(lead):
+        objetivos.append(("domain", dominio, None, False))
     ajeno = normalize_email(extra_email or "")
     if ajeno and "@" in ajeno and ajeno != email:
         objetivos.append(("email", ajeno, None, False))

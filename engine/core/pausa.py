@@ -34,10 +34,11 @@ def bloquea(session: Session, lead: object) -> bool:
         claves.append(SendPause.email_hash == contact_hash("email", correo))
     if lugar:
         claves.append(SendPause.place_hash == contact_hash("lead", lugar))
-    if not claves:
-        return False
-    stmt = select(SendPause.id).where(SendPause.status == "abierta", or_(*claves)).limit(1)
-    return session.scalar(stmt) is not None
+    if claves:
+        stmt = select(SendPause.id).where(SendPause.status == "abierta", or_(*claves)).limit(1)
+        if session.scalar(stmt) is not None:
+            return True
+    return _dominio_pausado(session, lead)
 
 
 def sanear(texto: str | None) -> str:
@@ -65,6 +66,10 @@ def abrir(
             stmt = stmt.where(SendPause.email_hash == email_hash)
         if place_hash:
             stmt = stmt.where(SendPause.place_hash == place_hash)
+        if lead_id:
+            stmt = stmt.where(SendPause.lead_id == lead_id)
+        else:
+            stmt = stmt.where(SendPause.lead_id.is_(None))
         previa = session.scalar(stmt.limit(1))
     if previa is not None:
         previa.count = int(previa.count or 1) + 1
@@ -94,9 +99,11 @@ def ids_vencidas(session: Session, now: datetime) -> list[str]:
 
 def vencer_una(session: Session, row_id: str, now: datetime) -> bool:
     fila = session.get(SendPause, row_id)
-    if fila is None or fila.status != "abierta" or not fila.lead_id or fila.due_at > now:
+    if fila is None or fila.status != "abierta" or fila.due_at > now:
         return False
-    _a_baja(session, fila, fila.lead_id)
+    if not fila.lead_id and not fila.email_hash:
+        return False
+    _aplicar_vencimiento(session, fila)
     return True
 
 
@@ -146,9 +153,9 @@ def convertir(
     if fila is None or fila.status != "abierta":
         raise ValueError("la pausa no está abierta")
     elegido = (lead_id or fila.lead_id or "").strip()
-    if not elegido:
+    if not elegido and not fila.email_hash:
         raise ValueError("falta el lead")
-    _a_baja(session, fila, elegido)
+    _aplicar_vencimiento(session, fila, elegido or None)
     if actor:
         fila.actor_email = actor
         session.flush()
@@ -187,6 +194,106 @@ def borrar_crudo_de_lead(session: Session, lead: object) -> None:
         fila.excerpt = ""
         fila.note = ""
     session.flush()
+
+
+def _dominio_pausado(session: Session, lead: object) -> bool:
+    from core.suppression import dominios_de_baja
+    from db.models import Lead
+
+    propios = set(dominios_de_baja(lead))
+    if not propios:
+        return False
+    stmt = select(SendPause.lead_id).where(
+        SendPause.status == "abierta",
+        SendPause.lead_id.is_not(None),
+    )
+    vistos: set[str] = set()
+    for lead_id in session.scalars(stmt).all():
+        if not lead_id or lead_id in vistos:
+            continue
+        vistos.add(lead_id)
+        titular = session.get(Lead, lead_id)
+        if titular is not None and propios & set(dominios_de_baja(titular)):
+            return True
+    return False
+
+
+def _hash_correo(lead: object) -> str | None:
+    correo = str(getattr(lead, "contact_email", None) or "").strip()
+    if not correo:
+        return None
+    return contact_hash("email", correo)
+
+
+def _es_ajena(fila: SendPause, lead: object) -> bool:
+    """Pausa de la dirección nueva: tiene lead solo para poder borrar el texto."""
+    if not fila.email_hash or fila.place_hash:
+        return False
+    propio = _hash_correo(lead)
+    return propio is None or fila.email_hash != propio
+
+
+def _cerrar_fila(fila: SendPause, texto: str) -> None:
+    from core.suppression import clean_opt_out_text
+
+    fila.excerpt = clean_opt_out_text(texto) or ""
+    fila.raw_text = ""
+    fila.status = "baja"
+    fila.last_at = utcnow()
+
+
+def _suprimir_hash(session: Session, value_hash: str) -> None:
+    from db.models import Suppression
+
+    stmt = select(Suppression).where(
+        Suppression.kind == "email",
+        Suppression.value_hash == value_hash,
+    )
+    row = session.scalar(stmt)
+    if row is None:
+        session.add(
+            Suppression(
+                kind="email",
+                value_hash=value_hash,
+                reason="vencimiento_revision",
+                source="revision",
+                origen="worker",
+                count=1,
+            )
+        )
+        return
+    row.count = int(row.count or 1) + 1
+    row.last_at = utcnow()
+    origen = (row.origen or "").strip().lower()
+    if origen != "worker" or row.corrected_at is not None:
+        row.corrected_at = None
+        row.corrected_by = None
+        row.reason = "baja"
+        row.source = "revision"
+        row.origen = "worker"
+
+
+def _aplicar_vencimiento(session: Session, fila: SendPause, lead_id: str | None = None) -> None:
+    from db.models import Lead
+
+    elegido = (lead_id or fila.lead_id or "").strip()
+    if elegido:
+        lead = session.get(Lead, elegido)
+        if lead is None:
+            raise ValueError("el lead no existe")
+        if _es_ajena(fila, lead):
+            _suprimir_hash(session, fila.email_hash or "")
+            _cerrar_fila(fila, fila.raw_text or "")
+            session.flush()
+            return
+        _a_baja(session, fila, elegido)
+        return
+    if fila.email_hash:
+        _suprimir_hash(session, fila.email_hash)
+        _cerrar_fila(fila, fila.raw_text or "")
+        session.flush()
+        return
+    raise ValueError("falta el lead")
 
 
 def _a_baja(session: Session, fila: SendPause, lead_id: str) -> None:

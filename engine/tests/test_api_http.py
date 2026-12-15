@@ -2026,10 +2026,11 @@ def test_pausa_http_exige_sesion_csrf_nota_y_plazo(client: TestClient) -> None:
             ).id,
         )
         vigente_id = vigente.id
+    falso = "intruso@example.com"
     levantada = client.post(
         f"/api/compliance/pauses/{vigente_id}/lift",
         headers=headers,
-        json={"note": "no es baja"},
+        json={"note": "no es baja", "actor": falso, "actor_email": falso},
     )
     assert levantada.status_code == 200, levantada.text
     with session_scope() as session:
@@ -2037,6 +2038,7 @@ def test_pausa_http_exige_sesion_csrf_nota_y_plazo(client: TestClient) -> None:
         assert guardada is not None
         assert guardada.status == "levantada"
         assert guardada.actor_email == _EMAIL
+        assert guardada.actor_email != falso
         assert guardada.raw_text == ""
     with session_scope() as session:
         guardada = session.get(SendPause, pausa_id)
@@ -2052,7 +2054,7 @@ def test_pausa_http_exige_sesion_csrf_nota_y_plazo(client: TestClient) -> None:
     hecha = client.post(
         f"/api/compliance/pauses/{pausa_id}/baja",
         headers=headers,
-        json={"lead_id": lead_id},
+        json={"lead_id": lead_id, "actor": falso, "actor_email": falso},
     )
     assert hecha.status_code == 200, hecha.text
     with session_scope() as session:
@@ -2061,3 +2063,4 @@ def test_pausa_http_exige_sesion_csrf_nota_y_plazo(client: TestClient) -> None:
         assert guardada.status == "baja"
         assert guardada.raw_text == ""
         assert guardada.actor_email == _EMAIL
+        assert guardada.actor_email != falso

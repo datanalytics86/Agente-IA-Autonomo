@@ -339,6 +339,10 @@ def apply_inbound(ctx: JobContext, mails: list[InboundMail]) -> int:
             nuevo = ""
         try:
             with ctx.session.begin_nested():
+                if nuevo and _es_propio(nuevo):
+                    _registro_propio(ctx, mail)
+                    handled += 1
+                    continue
                 if mail.ilegible or not nuevo:
                     _revisar_sin_correo_claro(ctx, mail, nuevo)
                     handled += 1
@@ -409,14 +413,13 @@ def _pausa_lead_y_direccion(ctx: JobContext, mail: InboundMail, lead: Lead, nuev
     )
     propio = (lead.contact_email or "").strip().lower()
     if nuevo and nuevo.lower() != propio:
-        _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail)
+        _pausar_en(ctx, email=nuevo, place_id="", lead_id=lead.id, mail=mail)
 
 
 def _revisar_sin_correo_claro(ctx: JobContext, mail: InboundMail, nuevo: str) -> None:
     encontrados = _leads_por_correo(ctx.session, nuevo) if nuevo else []
     if not encontrados:
-        asociado = _lead_por_respuesta(ctx.session, mail)
-        encontrados = [asociado] if asociado is not None else []
+        encontrados = _leads_por_respuesta(ctx.session, mail)
     if encontrados:
         for lead in encontrados:
             _pausa_lead_y_direccion(ctx, mail, lead, nuevo)
@@ -426,22 +429,34 @@ def _revisar_sin_correo_claro(ctx: JobContext, mail: InboundMail, nuevo: str) ->
     _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail)
 
 
-def _es_baja_clara(mail: InboundMail) -> bool:
-    if mail.ilegible:
-        return False
-    return is_opt_out(mail.body) or mail.intent == "opt_out"
+def _anotar_llegada(ctx: JobContext, mail: InboundMail, lead: Lead) -> None:
+    MessageRepository(ctx.session).add(
+        Message(
+            lead_id=lead.id,
+            thread_id=lead.id,
+            direction="in",
+            channel=_OUTREACH,
+            status="received",
+            body_text=mail.body or "",
+            intent=mail.intent or "otro",
+            provider_message_id=_clave_de_correo(mail, lead.id) or None,
+            check_result={"count": 1, "last_at": ctx.clock.now().isoformat()},
+            created_at=ctx.clock.now(),
+        )
+    )
 
 
 def _respuesta_ajena(ctx: JobContext, mail: InboundMail, nuevo: str) -> None:
-    """Otro correo que contesta un saliente nuestro. Si no calza, queda en revisión."""
-    lead = _lead_por_respuesta(ctx.session, mail)
-    if lead is None:
+    """Otra dirección solo pausa. La baja queda para el vencimiento o /baja."""
+    leads = _leads_por_respuesta(ctx.session, mail)
+    if not leads:
         _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail)
         return
-    if _es_baja_clara(mail):
-        _aplicar_un_correo(ctx, mail, lead, extra_email=nuevo)
-        return
-    _pausa_lead_y_direccion(ctx, mail, lead, nuevo)
+    ahora = ctx.clock.now()
+    for lead in leads:
+        if not _ya_llegó(ctx.session, mail, lead, ahora):
+            _anotar_llegada(ctx, mail, lead)
+        _pausa_lead_y_direccion(ctx, mail, lead, nuevo)
 
 
 def _pausar_correo(ctx: JobContext, mail: InboundMail) -> None:
@@ -603,20 +618,72 @@ def _claves_de_mensaje(texto: str) -> set[str]:
     return claves
 
 
-def _lead_por_respuesta(session: Session, mail: InboundMail) -> Lead | None:
-    texto = " ".join((mail.in_reply_to or "", mail.references or ""))
-    bare = _claves_de_mensaje(texto)
-    if not bare:
-        return None
-    variantes = list(bare | {f"<{item}>" for item in bare})
+def _leads_de_ids(session: Session, claves: set[str]) -> list[Lead]:
+    if not claves:
+        return []
+    variantes = list(claves | {f"<{item}>" for item in claves})
     stmt = select(Message).where(
         Message.direction == "out",
         func.lower(Message.provider_message_id).in_(variantes),
     )
-    fila = session.scalars(stmt).first()
-    if fila is None:
-        return None
-    return session.get(Lead, fila.lead_id)
+    vistos: list[Lead] = []
+    ids: set[str] = set()
+    for fila in session.scalars(stmt).all():
+        if fila.lead_id in ids:
+            continue
+        lead = session.get(Lead, fila.lead_id)
+        if lead is None:
+            continue
+        ids.add(fila.lead_id)
+        vistos.append(lead)
+    return vistos
+
+
+def _leads_por_respuesta(session: Session, mail: InboundMail) -> list[Lead]:
+    """In-Reply-To gana. Si no hay, References puede pausar a varios."""
+    directos = _leads_de_ids(session, _claves_de_mensaje(mail.in_reply_to or ""))
+    if directos:
+        return directos
+    return _leads_de_ids(session, _claves_de_mensaje(mail.references or ""))
+
+
+def _es_propio(email: str) -> bool:
+    from core.config import get_settings
+
+    ajustes = get_settings()
+    propios: list[str] = []
+    for crudo in (ajustes.outreach_from, ajustes.outreach_imap_user):
+        direccion = _direccion(str(crudo or ""))
+        if direccion:
+            propios.append(direccion.lower())
+    if not propios:
+        return False
+    actual = email.strip().lower()
+    if actual in propios:
+        return True
+    dominios = {item.split("@", 1)[1] for item in propios if "@" in item}
+    return "@" in actual and actual.split("@", 1)[1] in dominios
+
+
+def _registro_propio(ctx: JobContext, mail: InboundMail) -> None:
+    """Rastro mínimo: fecha, hash y motivo. Sin cuerpo ni pausa."""
+    from core.pausa import abrir
+
+    token = (mail.message_id or "").strip()
+    if not token:
+        token = "|".join(
+            (
+                (mail.sent_on or "").strip(),
+                (mail.subject or "").strip(),
+            )
+        )
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    logger.error("inbound direccion propia uid=%s", (mail.uid or "")[:64])
+    fila = abrir(ctx.session, email="", place_id="", raw="", now=ctx.clock.now())
+    fila.raw_text = ""
+    fila.note = "direccion_propia"
+    fila.excerpt = digest
+    ctx.session.flush()
 
 
 def _leads_por_correo(session: Session, email: str) -> list[Lead]:
