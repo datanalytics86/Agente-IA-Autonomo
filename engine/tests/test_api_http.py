@@ -135,9 +135,7 @@ def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
 _CUANDO = "2026-12-01T15:30:00"
 
 
-def _alta(
-    kind: str, value: str, reason: str = "error_operador", **extra: object
-) -> dict[str, object]:
+def _alta(kind: str, value: str, reason: str = "baja", **extra: object) -> dict[str, object]:
     cuerpo: dict[str, object] = {
         "kind": kind,
         "value": value,
@@ -147,6 +145,19 @@ def _alta(
     }
     cuerpo.update(extra)
     return cuerpo
+
+
+def _interna(session: Any, email: str, reason: str = "error_operador") -> str:
+    from api.services import add_suppression
+
+    return add_suppression(
+        session,
+        "email",
+        email,
+        reason,
+        via="api",
+        actor_email="svc@example.com",
+    )["id"]
 
 
 def _diag(**overrides: Any) -> dict[str, Any]:
@@ -488,13 +499,13 @@ def test_admin_rechaza_un_dominio_compartido(client: TestClient) -> None:
         response = client.post(
             "/api/compliance/suppression",
             headers=headers,
-            json=_alta("domain", value, "manual"),
+            json=_alta("domain", value),
         )
         assert response.status_code == 422, response.text
     propio = client.post(
         "/api/compliance/suppression",
         headers=headers,
-        json=_alta("domain", "estudio.cl", "manual"),
+        json=_alta("domain", "estudio.cl"),
     )
     assert propio.status_code == 201, propio.text
     borrado = client.delete(
@@ -512,13 +523,15 @@ def test_owner_corrige_un_error_y_el_opt_out_no_se_toca(client: TestClient) -> N
     from db.models import Suppression, SuppressionCorrection
 
     headers = _login(client)
-    creada = client.post(
-        "/api/compliance/suppression",
-        headers=headers,
-        json=_alta("email", "error@estudio.cl"),
-    )
-    assert creada.status_code == 201, creada.text
-    row_id = creada.json()["id"]
+    with session_scope() as session:
+        row_id = _interna(session, "error@estudio.cl")
+        _lead(
+            session,
+            business="Error Operador",
+            contact_email="error@estudio.cl",
+            place_id="place-correccion-error",
+            status="enviado",
+        )
     anon = TestClient(client.app)
     sin_sesion = anon.post(
         f"/api/compliance/suppression/{row_id}/correction",
@@ -538,14 +551,6 @@ def test_owner_corrige_un_error_y_el_opt_out_no_se_toca(client: TestClient) -> N
     )
     assert vacia.status_code == 422
     assert vacia.json()["error"]["message"] == "la evidencia es obligatoria"
-    with session_scope() as session:
-        _lead(
-            session,
-            business="Error Operador",
-            contact_email="error@estudio.cl",
-            place_id="place-correccion-error",
-            status="enviado",
-        )
     ok = client.post(
         f"/api/compliance/suppression/{row_id}/correction",
         headers=headers,
@@ -583,7 +588,7 @@ def test_owner_corrige_un_error_y_el_opt_out_no_se_toca(client: TestClient) -> N
         json={"evidence": "el operador se equivocó", "motive": "revisión"},
     )
     assert negada.status_code == 422
-    assert negada.json()["error"]["message"] == "solo se corrige un alta del panel o de la api"
+    assert negada.json()["error"]["message"] == "solo se corrige un alta interna de la api"
     with session_scope() as session:
         fila = session.get(Suppression, titular_id)
         assert fila is not None
@@ -603,14 +608,8 @@ def test_una_baja_posterior_reactiva_y_no_se_puede_corregir(client: TestClient) 
     from db.models import Suppression
 
     headers = _login(client)
-    creada = client.post(
-        "/api/compliance/suppression",
-        headers=headers,
-        json=_alta("email", "persona@gmail.com"),
-    )
-    assert creada.status_code == 201, creada.text
-    row_id = creada.json()["id"]
     with session_scope() as session:
+        row_id = _interna(session, "persona@gmail.com")
         _lead(
             session,
             business="Gmail Posterior",
@@ -643,7 +642,7 @@ def test_una_baja_posterior_reactiva_y_no_se_puede_corregir(client: TestClient) 
         json={"evidence": "el operador insiste", "motive": "revisión"},
     )
     assert negada.status_code == 422
-    assert negada.json()["error"]["message"] == "solo se corrige un alta del panel o de la api"
+    assert negada.json()["error"]["message"] == "solo se corrige un alta interna de la api"
     with session_scope() as session:
         fila = session.get(Suppression, row_id)
         assert fila is not None
@@ -654,7 +653,6 @@ def test_una_baja_posterior_reactiva_y_no_se_puede_corregir(client: TestClient) 
 @pytest.mark.parametrize(
     "reason",
     [
-        "baja",
         "opt-out",
         "opt out",
         "opt_out",
@@ -668,16 +666,22 @@ def test_una_baja_posterior_reactiva_y_no_se_puede_corregir(client: TestClient) 
     ],
 )
 def test_motivo_libre_sin_origen_operador_no_se_corrige(client: TestClient, reason: str) -> None:
-    from db.models import Suppression
-
     headers = _login(client)
     creada = client.post(
         "/api/compliance/suppression",
         headers=headers,
         json=_alta("email", f"{reason.split()[0]}@estudio.cl", reason),
     )
-    assert creada.status_code == 201, creada.text
-    row_id = creada.json()["id"]
+    assert creada.status_code == 422, creada.text
+    assert creada.json()["error"]["message"] == "el alta del titular solo admite motivo baja"
+
+
+def test_motivo_de_api_que_no_es_blanco_no_se_corrige(client: TestClient) -> None:
+    from db.models import Suppression
+
+    headers = _login(client)
+    with session_scope() as session:
+        row_id = _interna(session, "libre@estudio.cl", "unsubscribe")
     negada = client.post(
         f"/api/compliance/suppression/{row_id}/correction",
         headers=headers,
@@ -687,29 +691,80 @@ def test_motivo_libre_sin_origen_operador_no_se_corrige(client: TestClient, reas
     assert negada.json()["error"]["message"] == "el motivo no es corregible"
     with session_scope() as session:
         fila = session.get(Suppression, row_id)
-        assert fila is not None
-        assert fila.origen == "panel"
-        assert fila.corrected_at is None
+        assert fila is not None and fila.origen == "api" and fila.corrected_at is None
+
+
+def test_panel_con_motivo_blanco_no_se_corrige(client: TestClient) -> None:
+    from db.models import Suppression
+    from db.normalize import contact_hash
+
+    headers = _login(client)
+    with session_scope() as session:
+        fila = Suppression(
+            kind="email",
+            value_hash=contact_hash("email", "panel-blanco@estudio.cl"),
+            reason="error_operador",
+            source="admin",
+            origen="panel",
+        )
+        session.add(fila)
+        session.flush()
+        row_id = fila.id
+    negada = client.post(
+        f"/api/compliance/suppression/{row_id}/correction",
+        headers=headers,
+        json={"evidence": "parece un error", "motive": "revisión"},
+    )
+    assert negada.status_code == 422
+    assert negada.json()["error"]["message"] == "solo se corrige un alta interna de la api"
+
+
+def test_mezcla_de_solicitud_y_motivo_blanco_es_422(client: TestClient) -> None:
+    headers = _login(client)
+    mezcla = client.post(
+        "/api/compliance/suppression",
+        headers=headers,
+        json=_alta("email", "mezcla@estudio.cl", "error_operador", canal="presencial"),
+    )
+    assert mezcla.status_code == 422
+    assert mezcla.json()["error"]["message"] == "el alta del titular solo admite motivo baja"
+    with session_scope() as session:
+        from api.services import add_suppression
+
+        try:
+            add_suppression(
+                session,
+                "email",
+                "mezcla-api@estudio.cl",
+                "duplicado",
+                via="api",
+                actor_email="svc@example.com",
+                canal="telefono",
+                nota="llamó",
+                solicitado_at=_CUANDO,
+            )
+        except Exception as exc:
+            assert getattr(exc, "message", "") == "el alta del titular solo admite motivo baja"
+        else:
+            raise AssertionError("la mezcla tenía que rechazarse")
 
 
 def test_alta_con_motivo_de_baja_no_vuelve_a_ser_corregible(client: TestClient) -> None:
+    from api.services import add_suppression
     from core.suppression import is_suppressed
     from db.models import Suppression
 
     headers = _login(client)
-    creada = client.post(
-        "/api/compliance/suppression",
-        headers=headers,
-        json=_alta("email", "sube@estudio.cl"),
-    )
-    assert creada.status_code == 201, creada.text
-    row_id = creada.json()["id"]
-    baja = client.post(
-        "/api/compliance/suppression",
-        headers=headers,
-        json=_alta("email", "sube@estudio.cl", "unsubscribe"),
-    )
-    assert baja.status_code == 201, baja.text
+    with session_scope() as session:
+        row_id = _interna(session, "sube@estudio.cl", "error_operador")
+        add_suppression(
+            session,
+            "email",
+            "sube@estudio.cl",
+            "unsubscribe",
+            via="api",
+            actor_email="svc@example.com",
+        )
     negada = client.post(
         f"/api/compliance/suppression/{row_id}/correction",
         headers=headers,
@@ -720,29 +775,22 @@ def test_alta_con_motivo_de_baja_no_vuelve_a_ser_corregible(client: TestClient) 
     with session_scope() as session:
         fila = session.get(Suppression, row_id)
         assert fila is not None
-        assert fila.origen == "panel"
+        assert fila.origen == "api"
         assert fila.reason == "unsubscribe"
         ficha = type("Ficha", (), {"contact_email": "sube@estudio.cl"})()
         assert is_suppressed(session, ficha) is True
-
-    primero = client.post(
-        "/api/compliance/suppression",
-        headers=headers,
-        json=_alta("email", "queda@estudio.cl", "baja"),
-    )
-    assert primero.status_code == 201, primero.text
-    queda_id = primero.json()["id"]
-    despues = client.post(
-        "/api/compliance/suppression",
-        headers=headers,
-        json=_alta("email", "queda@estudio.cl", "error_operador"),
-    )
-    assert despues.status_code == 201, despues.text
-    assert despues.json()["id"] == queda_id
-    with session_scope() as session:
+        queda_id = _interna(session, "queda@estudio.cl", "baja")
+        add_suppression(
+            session,
+            "email",
+            "queda@estudio.cl",
+            "error_operador",
+            via="api",
+            actor_email="svc@example.com",
+        )
         fila = session.get(Suppression, queda_id)
         assert fila is not None
-        assert fila.origen == "panel"
+        assert fila.origen == "api"
         assert fila.reason == "baja"
 
 
@@ -767,7 +815,7 @@ def test_fila_existente_sin_origen_no_se_corrige(client: TestClient) -> None:
         json={"evidence": "fila anterior a la columna origen", "motive": "revisión"},
     )
     assert negada.status_code == 422
-    assert negada.json()["error"]["message"] == "solo se corrige un alta del panel o de la api"
+    assert negada.json()["error"]["message"] == "solo se corrige un alta interna de la api"
     with session_scope() as session:
         guardada = session.get(Suppression, row_id)
         assert guardada is not None
@@ -776,15 +824,13 @@ def test_fila_existente_sin_origen_no_se_corrige(client: TestClient) -> None:
 
 
 def test_realta_de_fila_corregida_vuelve_a_bloquear(client: TestClient) -> None:
+    from api.services import add_suppression
     from core.suppression import is_suppressed
     from db.models import Suppression, SuppressionCorrection
 
     headers = _login(client)
-    cuerpo = _alta("email", "realta@estudio.cl")
-    creada = client.post("/api/compliance/suppression", headers=headers, json=cuerpo)
-    assert creada.status_code == 201, creada.text
-    row_id = creada.json()["id"]
     with session_scope() as session:
+        row_id = _interna(session, "realta@estudio.cl")
         _lead(
             session,
             business="Realta Estudio",
@@ -798,14 +844,21 @@ def test_realta_de_fila_corregida_vuelve_a_bloquear(client: TestClient) -> None:
         json={"evidence": "alta equivocada", "motive": "dato mal cargado"},
     )
     assert ok.status_code == 200, ok.text
-    otra = client.post("/api/compliance/suppression", headers=headers, json=cuerpo)
-    assert otra.status_code == 201, otra.text
-    assert otra.json()["id"] == row_id
+    with session_scope() as session:
+        otra = add_suppression(
+            session,
+            "email",
+            "realta@estudio.cl",
+            "error_operador",
+            via="api",
+            actor_email="svc@example.com",
+        )
+    assert otra["id"] == row_id
     with session_scope() as session:
         fila = session.get(Suppression, row_id)
         assert fila is not None
         assert fila.corrected_at is None
-        assert fila.origen == "panel"
+        assert fila.origen == "api"
         ficha = type("Ficha", (), {"contact_email": "realta@estudio.cl"})()
         assert is_suppressed(session, ficha) is True
         marcas = [
@@ -817,7 +870,7 @@ def test_realta_de_fila_corregida_vuelve_a_bloquear(client: TestClient) -> None:
     lista = client.get("/api/compliance/suppression", headers=headers)
     assert lista.status_code == 200
     publicada = next(item for item in lista.json() if item["id"] == row_id)
-    assert publicada["origen"] == "panel"
+    assert publicada["origen"] == "api"
     assert publicada["corrected_at"] is None
     secreto = "evidencia-secreta-que-no-sale"
     largo = client.post(
@@ -834,14 +887,8 @@ def test_mensaje_entrante_impide_la_correccion(client: TestClient) -> None:
     from db.models import Message, Suppression
 
     headers = _login(client)
-    creada = client.post(
-        "/api/compliance/suppression",
-        headers=headers,
-        json=_alta("email", "entro@estudio.cl"),
-    )
-    assert creada.status_code == 201, creada.text
-    row_id = creada.json()["id"]
     with session_scope() as session:
+        row_id = _interna(session, "entro@estudio.cl")
         lead = _lead(
             session,
             business="Entrante",
@@ -874,14 +921,10 @@ def test_mensaje_entrante_impide_la_correccion(client: TestClient) -> None:
 
 def test_sin_lead_no_se_puede_corregir(client: TestClient) -> None:
     headers = _login(client)
-    creada = client.post(
-        "/api/compliance/suppression",
-        headers=headers,
-        json=_alta("email", "huerfano@estudio.cl"),
-    )
-    assert creada.status_code == 201, creada.text
+    with session_scope() as session:
+        row_id = _interna(session, "huerfano@estudio.cl")
     negada = client.post(
-        f"/api/compliance/suppression/{creada.json()['id']}/correction",
+        f"/api/compliance/suppression/{row_id}/correction",
         headers=headers,
         json={"evidence": "no hay ficha", "motive": "revisión"},
     )
@@ -893,14 +936,8 @@ def test_evento_de_baja_web_impide_la_correccion(client: TestClient) -> None:
     from db.models import Event, Suppression
 
     headers = _login(client)
-    creada = client.post(
-        "/api/compliance/suppression",
-        headers=headers,
-        json=_alta("email", "token@estudio.cl"),
-    )
-    assert creada.status_code == 201, creada.text
-    row_id = creada.json()["id"]
     with session_scope() as session:
+        row_id = _interna(session, "token@estudio.cl")
         lead = _lead(
             session,
             business="Token Web",
@@ -1020,13 +1057,8 @@ def test_motivo_blanco_se_corrige(client: TestClient, reason: str) -> None:
     headers = _login(client)
     local = reason.split()[0].split("-")[0].lower()
     email = f"{local}@estudio.cl"
-    creada = client.post(
-        "/api/compliance/suppression",
-        headers=headers,
-        json=_alta("email", email, reason),
-    )
-    assert creada.status_code == 201, creada.text
     with session_scope() as session:
+        row_id = _interna(session, email, reason)
         _lead(
             session,
             business=f"Blanco {local}",
@@ -1035,13 +1067,13 @@ def test_motivo_blanco_se_corrige(client: TestClient, reason: str) -> None:
             status="enviado",
         )
     ok = client.post(
-        f"/api/compliance/suppression/{creada.json()['id']}/correction",
+        f"/api/compliance/suppression/{row_id}/correction",
         headers=headers,
         json={"evidence": "estaba mal", "motive": "revisión"},
     )
     assert ok.status_code == 200, ok.text
     with session_scope() as session:
-        fila = session.get(Suppression, creada.json()["id"])
+        fila = session.get(Suppression, row_id)
         assert fila is not None and fila.corrected_at is not None
 
 
@@ -1056,7 +1088,7 @@ def test_motivo_vacio_guardado_no_se_corrige(client: TestClient) -> None:
             value_hash=contact_hash("email", "vacio@estudio.cl"),
             reason="",
             source="admin",
-            origen="panel",
+            origen="api",
         )
         session.add(fila)
         session.flush()
@@ -1268,14 +1300,14 @@ def test_admin_rechaza_el_sufijo_publico_gob_cl(client: TestClient) -> None:
     gob = client.post(
         "/api/compliance/suppression",
         headers=headers,
-        json=_alta("domain", "gob.cl", "manual"),
+        json=_alta("domain", "gob.cl"),
     )
     assert gob.status_code == 422, gob.text
     assert gob.json()["error"]["message"] == "sufijo público"
     muni = client.post(
         "/api/compliance/suppression",
         headers=headers,
-        json=_alta("domain", "municipalidad.gob.cl", "manual"),
+        json=_alta("domain", "municipalidad.gob.cl"),
     )
     assert muni.status_code == 201, muni.text
 
@@ -1285,7 +1317,7 @@ def test_admin_rechaza_dominio_que_normaliza_vacio(client: TestClient) -> None:
     response = client.post(
         "/api/compliance/suppression",
         headers=headers,
-        json=_alta("domain", "http://[::1", "manual"),
+        json=_alta("domain", "http://[::1"),
     )
     assert response.status_code == 422, response.text
     assert response.json()["error"]["message"] == "dominio inválido"

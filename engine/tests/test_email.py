@@ -345,12 +345,22 @@ def test_imap_real_no_abre_socket_y_parsea(monkeypatch: pytest.MonkeyPatch) -> N
             assert mailbox == "INBOX"
             return "OK", [b"1"]
 
+        untagged_responses = {"UIDVALIDITY": [b"1"]}
+
+        def uid(self, command: str, *args: object) -> tuple[str, list[object]]:
+            nombre = command.upper()
+            if nombre == "SEARCH":
+                return self.search(None, str(args[-1]))
+            if nombre == "FETCH":
+                return self.fetch(args[0], str(args[1]))  # type: ignore[arg-type, no-any-return]
+            raise AssertionError(nombre)
+
         def search(self, charset: object, criteria: str) -> tuple[str, list[bytes]]:
             assert criteria == "UNSEEN"
             return "OK", [b"7"]
 
-        def fetch(self, uid: bytes, spec: str) -> tuple[str, list[tuple[bytes, bytes]]]:
-            assert uid == b"7"
+        def fetch(self, uid: object, spec: str) -> tuple[str, list[tuple[bytes, bytes]]]:
+            assert uid in {b"7", "7"}
             assert spec == "(BODY.PEEK[])"
             return "OK", [(b"7 (RFC822)", _RAW)]
 
@@ -384,6 +394,18 @@ def test_imap_marca_visto_solo_al_confirmar(monkeypatch: pytest.MonkeyPatch) -> 
         def select(self, mailbox: str) -> tuple[str, list[bytes]]:
             return "OK", [b"1"]
 
+        untagged_responses = {"UIDVALIDITY": [b"1"]}
+
+        def uid(self, command: str, *args: object) -> tuple[str, list[object]]:
+            nombre = command.upper()
+            if nombre == "SEARCH":
+                return self.search(None, str(args[-1]))
+            if nombre == "FETCH":
+                return self.fetch(args[0], str(args[1]))  # type: ignore[arg-type, no-any-return]
+            if nombre == "STORE":
+                return self.store(args[0], str(args[1]), str(args[2]))  # type: ignore[arg-type]
+            raise AssertionError(nombre)
+
         def search(self, charset: object, criteria: str) -> tuple[str, list[bytes]]:
             return "OK", [b"7"]
 
@@ -391,8 +413,9 @@ def test_imap_marca_visto_solo_al_confirmar(monkeypatch: pytest.MonkeyPatch) -> 
             assert spec == "(BODY.PEEK[])"
             return "OK", [(b"7 (BODY[]", _RAW)]
 
-        def store(self, uid: bytes, command: str, flags: str) -> tuple[str, list[bytes]]:
-            stores.append((uid, command, flags))
+        def store(self, uid: object, command: str, flags: str) -> tuple[str, list[bytes]]:
+            token = uid if isinstance(uid, bytes) else str(uid).encode()
+            stores.append((token, command, flags))
             return "OK", []
 
         def logout(self) -> tuple[str, list[bytes]]:
@@ -405,6 +428,95 @@ def test_imap_marca_visto_solo_al_confirmar(monkeypatch: pytest.MonkeyPatch) -> 
     assert mails[0].uid == "7"
     poller.acknowledge([mail.uid for mail in mails])
     assert stores == [(b"7", "+FLAGS", "\\Seen")]
+
+
+def test_el_ack_usa_uid_y_no_marca_si_cambia_la_validez(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marcas: list[str] = []
+    validez = {"valor": b"4"}
+
+    class _FakeSSL:
+        def __init__(self, host: str, port: int) -> None:
+            self.untagged_responses = {"UIDVALIDITY": [validez["valor"]]}
+
+        def login(self, user: str, password: str) -> tuple[str, list[bytes]]:
+            return "OK", []
+
+        def select(self, mailbox: str) -> tuple[str, list[bytes]]:
+            return "OK", [b"2"]
+
+        def uid(self, command: str, *args: object) -> tuple[str, list[object]]:
+            nombre = command.upper()
+            if nombre == "SEARCH":
+                # La secuencia 1 es otra baja. El UID de la que leemos es 20.
+                return "OK", [b"20"]
+            if nombre == "FETCH":
+                assert args[0] in {b"20", "20"}
+                return "OK", [(b"20 (BODY[]", _RAW)]
+            if nombre == "STORE":
+                marcas.append(str(args[0]))
+                return "OK", []
+            raise AssertionError(nombre)
+
+        def logout(self) -> tuple[str, list[bytes]]:
+            return "OK", []
+
+    monkeypatch.setattr("integrations.email.inbound.imaplib.IMAP4_SSL", _FakeSSL)
+    poller = ImapPoller(_settings())
+    mails = poller.poll()
+    assert mails[0].uid == "20"
+    validez["valor"] = b"9"
+    poller.acknowledge([mails[0].uid])
+    assert marcas == []
+    validez["valor"] = b"4"
+    poller.acknowledge([mails[0].uid])
+    assert marcas == ["20"]
+
+
+def test_un_correo_malformado_no_detiene_el_resto(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    marcas: list[str] = []
+    malo = b"Content-Type: text/plain; charset=no-existe-xyz\r\n\r\nSECRETO-QUE-NO-SALE\r\n"
+
+    class _FakeSSL:
+        def __init__(self, host: str, port: int) -> None:
+            self.untagged_responses = {"UIDVALIDITY": [b"3"]}
+
+        def login(self, user: str, password: str) -> tuple[str, list[bytes]]:
+            return "OK", []
+
+        def select(self, mailbox: str) -> tuple[str, list[bytes]]:
+            return "OK", [b"2"]
+
+        def uid(self, command: str, *args: object) -> tuple[str, list[object]]:
+            nombre = command.upper()
+            if nombre == "SEARCH":
+                return "OK", [b"1 2"]
+            if nombre == "FETCH":
+                crudo = malo if str(args[0]) == "1" else _RAW
+                return "OK", [(b"x", crudo)]
+            if nombre == "STORE":
+                marcas.append(str(args[0]))
+                return "OK", []
+            raise AssertionError(nombre)
+
+        def logout(self) -> tuple[str, list[bytes]]:
+            return "OK", []
+
+    monkeypatch.setattr("integrations.email.inbound.imaplib.IMAP4_SSL", _FakeSSL)
+    caplog.set_level(logging.ERROR, logger="inbound")
+    poller = ImapPoller(_settings())
+    mails = poller.poll()
+    assert [mail.uid for mail in mails] == ["2"]
+    assert "SECRETO-QUE-NO-SALE" not in caplog.text
+    assert "LookupError" in caplog.text
+    assert "uid=1" in caplog.text
+    poller.acknowledge([mail.uid for mail in mails])
+    assert marcas == ["2", "1"]
 
 
 def test_fabrica_imap_demo_es_fake() -> None:

@@ -243,6 +243,7 @@ class _InboundBridge:
                     body=body,
                     intent=intent,
                     uid=uid,
+                    message_id=str(getattr(mail, "message_id", "") or ""),
                 )
             )
         return found
@@ -253,7 +254,7 @@ class _InboundBridge:
 
     def acknowledge(self) -> None:
         marcar = getattr(self._poller, "acknowledge", None)
-        if callable(marcar) and self._vistos:
+        if callable(marcar):
             marcar(list(self._vistos))
         self._vistos.clear()
 

@@ -41,6 +41,7 @@ from core.hitl import needs_value_review
 from core.states import STATUSES, TRANSITIONS
 from core.states import transition as transition_lead
 from core.suppression import (
+    _clave_de_lock,
     motivo_es_corregible,
     record_opt_out,
     relacion_impide_correccion,
@@ -1188,19 +1189,88 @@ def add_suppression(
     place_id: str | None = None,
     solicitado_at: datetime | str | None = None,
 ) -> dict[str, str]:
-    """Alta manual. El origen sale de la vía (panel o api), nunca del cliente."""
+    """Alta manual. El origen sale de la vía (panel o api), nunca del cliente.
+
+    El panel es una solicitud del titular: el motivo queda en baja y no se corrige.
+    error_operador, duplicado y prueba solo valen en un alta api sin datos de esa solicitud.
+    """
     if via not in _VIAS:
         raise ApiError(422, "validation_error", "vía inválida")
+    pedido = (reason or "").strip()
     canal_txt = (canal or "").strip().lower()
-    if canal_txt not in _CANALES:
-        raise ApiError(422, "validation_error", "el canal es obligatorio")
-    cuando = _fecha_solicitud(solicitado_at)
     nota_txt = (nota or "").strip()
-    if canal_txt in _NOTA_OBLIGATORIA and not nota_txt:
-        raise ApiError(422, "validation_error", "la nota es obligatoria")
-    if canal_txt == "otro_correo" and not (correo_origen or "").strip():
-        raise ApiError(422, "validation_error", "el correo de origen es obligatorio")
-    motivo = (reason or "").strip() or "baja"
+    solicitud = _hay_solicitud_de_titular(canal_txt, nota_txt, correo_origen, solicitado_at)
+    if via == "panel" or solicitud:
+        if pedido and pedido != "baja":
+            raise ApiError(422, "validation_error", "el alta del titular solo admite motivo baja")
+        motivo = "baja"
+        if canal_txt not in _CANALES:
+            raise ApiError(422, "validation_error", "el canal es obligatorio")
+        cuando = _fecha_solicitud(solicitado_at)
+        if canal_txt in _NOTA_OBLIGATORIA and not nota_txt:
+            raise ApiError(422, "validation_error", "la nota es obligatoria")
+        if canal_txt == "otro_correo" and not (correo_origen or "").strip():
+            raise ApiError(422, "validation_error", "el correo de origen es obligatorio")
+    else:
+        if not pedido:
+            raise ApiError(422, "validation_error", "el motivo es obligatorio")
+        motivo = pedido
+        cuando = None
+    objetivos = _objetivos_de_alta(kind, value, email, place_id)
+    if canal_txt == "otro_correo":
+        objetivos.extend(
+            _extras_otro_correo(session, correo_origen, email or (value if kind == "email" else ""))
+        )
+    if not objetivos:
+        raise ApiError(422, "validation_error", "el identificador es obligatorio")
+    vistos: set[tuple[str, str]] = set()
+    ordenados: list[tuple[str, str]] = []
+    for tipo, crudo in sorted(
+        objetivos, key=lambda item: (item[0], _clave_de_lock(item[0], item[1]))
+    ):
+        clave = (tipo, crudo.strip().lower())
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        _validar_objetivo(tipo, crudo)
+        ordenados.append((tipo, crudo))
+    repo = SuppressionRepository(session)
+    primera: Suppression | None = None
+    for tipo, crudo in ordenados:
+        fila = _aplicar_fila(session, repo, tipo, crudo, motivo, via, actor_email)
+        primera = primera or fila
+    assert primera is not None
+    if cuando is not None:
+        _auditar_correccion(
+            session,
+            suppression_id=primera.id,
+            actor_email=actor_email,
+            motive=canal_txt,
+            evidence=f"{cuando.isoformat()} {nota_txt}".strip(),
+            result="manual_titular",
+        )
+    return {"id": primera.id, "value_hash": primera.value_hash}
+
+
+def _hay_solicitud_de_titular(
+    canal: str,
+    nota: str,
+    correo_origen: str | None,
+    solicitado_at: datetime | str | None,
+) -> bool:
+    if isinstance(solicitado_at, datetime):
+        return True
+    if isinstance(solicitado_at, str) and solicitado_at.strip():
+        return True
+    return bool(canal or nota or (correo_origen or "").strip())
+
+
+def _objetivos_de_alta(
+    kind: str,
+    value: str,
+    email: str | None,
+    place_id: str | None,
+) -> list[tuple[str, str]]:
     objetivos: list[tuple[str, str]] = []
     correo = (email or "").strip()
     lugar = (place_id or "").strip()
@@ -1212,38 +1282,7 @@ def add_suppression(
     crudo = (value or "").strip()
     if not objetivos and tipo and crudo:
         objetivos.append((tipo, crudo))
-    if not objetivos:
-        raise ApiError(422, "validation_error", "el identificador es obligatorio")
-    for tipo, crudo in objetivos:
-        _validar_objetivo(tipo, crudo)
-    repo = SuppressionRepository(session)
-    hechos: set[tuple[str, str]] = set()
-    primera: Suppression | None = None
-    for tipo, crudo in objetivos:
-        fila = _aplicar_fila(session, repo, tipo, crudo, motivo, via, actor_email)
-        primera = primera or fila
-        hechos.add((tipo, crudo.strip().lower()))
-    if canal_txt == "otro_correo":
-        _cerrar_otro_correo(
-            session,
-            repo,
-            correo_origen,
-            email or (value if kind == "email" else ""),
-            motivo,
-            via,
-            actor_email,
-            hechos,
-        )
-    assert primera is not None
-    _auditar_correccion(
-        session,
-        suppression_id=primera.id,
-        actor_email=actor_email,
-        motive=canal_txt,
-        evidence=f"{cuando.isoformat()} {nota_txt}".strip(),
-        result="manual_titular",
-    )
-    return {"id": primera.id, "value_hash": primera.value_hash}
+    return objetivos
 
 
 def _validar_objetivo(kind: str, value: str) -> None:
@@ -1302,38 +1341,26 @@ def _aplicar_fila(
     return row
 
 
-def _cerrar_otro_correo(
+def _extras_otro_correo(
     session: Session,
-    repo: SuppressionRepository,
     correo_origen: str | None,
     correo_alta: str,
-    reason: str,
-    via: str,
-    actor_email: str,
-    hechos: set[tuple[str, str]],
-) -> None:
+) -> list[tuple[str, str]]:
     from core.suppression import normalize_email
 
     origen_email = normalize_email(correo_origen or "")
     if "@" not in origen_email:
         raise ApiError(422, "validation_error", "correo de origen inválido")
-    correos = [origen_email]
+    extras = [("email", origen_email)]
     alta = normalize_email(correo_alta or "")
-    if alta and "@" in alta and alta not in correos:
-        correos.append(alta)
-    for email in correos:
-        clave = ("email", email)
-        if clave not in hechos:
-            _aplicar_fila(session, repo, "email", email, reason, via, actor_email)
-            hechos.add(clave)
-        for lead in session.scalars(select(Lead)).all():
-            if normalize_email(lead.contact_email or "") != email or not lead.place_id:
-                continue
-            lugar = ("lead", lead.place_id.strip().lower())
-            if lugar in hechos:
-                continue
-            _aplicar_fila(session, repo, "lead", lead.place_id, reason, via, actor_email)
-            hechos.add(lugar)
+    if alta and "@" in alta and alta != origen_email:
+        extras.append(("email", alta))
+    for lead in session.scalars(select(Lead)).all():
+        contacto = normalize_email(lead.contact_email or "")
+        if contacto not in {origen_email, alta} or not lead.place_id:
+            continue
+        extras.append(("lead", lead.place_id))
+    return extras
 
 
 _ID_MAX = 64
@@ -1437,8 +1464,8 @@ def correct_suppression(
         rechazar(422, "validation_error", "la evidencia es obligatoria")
     if not motivo:
         rechazar(422, "validation_error", "el motivo es obligatorio")
-    if (row.origen or "").strip().lower() not in {"panel", "api"}:
-        rechazar(422, "validation_error", "solo se corrige un alta del panel o de la api")
+    if (row.origen or "").strip().lower() != "api":
+        rechazar(422, "validation_error", "solo se corrige un alta interna de la api")
     if row.corrected_at is not None:
         rechazar(422, "validation_error", "la supresión ya está corregida")
     if not motivo_es_corregible(row.reason or ""):

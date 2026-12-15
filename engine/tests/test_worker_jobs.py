@@ -458,6 +458,80 @@ def test_opt_out_en_el_mismo_tick(session: Session) -> None:
     assert follow[0].status == "blocked"
 
 
+def test_un_correo_malo_no_revierte_al_anterior(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uno = _lead(
+        session,
+        status="enviado",
+        business="Uno Inbound",
+        contact_email="uno@estudio.cl",
+        place_id="place-uno-inbound",
+    )
+    dos = _lead(
+        session,
+        status="enviado",
+        business="Dos Inbound",
+        contact_email="dos@estudio.cl",
+        place_id="place-dos-inbound",
+    )
+    real = MessageRepository.add
+
+    def flaky(self: MessageRepository, message: Message) -> Message:
+        if message.lead_id == dos.id:
+            raise RuntimeError("roto")
+        return real(self, message)
+
+    monkeypatch.setattr(MessageRepository, "add", flaky)
+    ctx = _ctx(session, datetime(2026, 3, 3, 10, 0, tzinfo=TZ))
+    handled = apply_inbound(
+        ctx,
+        [
+            InboundMail(
+                from_email="uno@estudio.cl",
+                body="me interesa",
+                intent="interesado",
+                message_id="<uno@estudio.cl>",
+            ),
+            InboundMail(
+                from_email="dos@estudio.cl",
+                body="también",
+                intent="interesado",
+                message_id="<dos@estudio.cl>",
+            ),
+        ],
+    )
+    assert handled == 1
+    entrantes = [
+        row for row in MessageRepository(session).list(lead_id=uno.id) if row.direction == "in"
+    ]
+    assert len(entrantes) == 1
+    assert MessageRepository(session).list(lead_id=dos.id) == []
+
+
+def test_el_mismo_message_id_no_se_duplica(session: Session) -> None:
+    lead = _lead(
+        session,
+        status="enviado",
+        business="Dedupe Inbound",
+        contact_email="dedupe@estudio.cl",
+        place_id="place-dedupe",
+    )
+    ctx = _ctx(session, datetime(2026, 3, 3, 10, 0, tzinfo=TZ))
+    correo = InboundMail(
+        from_email="dedupe@estudio.cl",
+        body="me interesa",
+        intent="interesado",
+        message_id="<dedupe@estudio.cl>",
+    )
+    assert apply_inbound(ctx, [correo]) == 1
+    assert apply_inbound(ctx, [correo]) == 0
+    entrantes = [
+        row for row in MessageRepository(session).list(lead_id=lead.id) if row.direction == "in"
+    ]
+    assert len(entrantes) == 1
+
+
 def test_warmup_sube_cinco_los_lunes(session: Session) -> None:
     ctx = _ctx(session, datetime(2026, 3, 2, 7, 0, tzinfo=TZ))
     assert job_warmup(ctx) == 1

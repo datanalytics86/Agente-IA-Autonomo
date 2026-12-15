@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 
 from sqlalchemy import select
@@ -34,6 +35,8 @@ from worker.schedule import (
     next_window_open,
     start_of_local_day,
 )
+
+logger = logging.getLogger("worker")
 
 _OUTREACH = "email_outreach"
 _SENT = ("sent", "delivered", "bounced")
@@ -278,61 +281,96 @@ def _normalize_manual(ctx: JobContext) -> None:
             patch_fields(ctx.session, message, status="manual_pending")
 
 
+def _clave_de_correo(mail: InboundMail) -> str:
+    mensaje = (mail.message_id or "").strip()
+    if mensaje:
+        return mensaje[:255]
+    uid = (mail.uid or "").strip()
+    return f"uid:{uid}"[:255] if uid else ""
+
+
 def apply_inbound(ctx: JobContext, mails: list[InboundMail]) -> int:
-    """Opt-out determinista en el mismo tick, antes de cualquier envío."""
+    """Opt-out determinista en el mismo tick, antes de cualquier envío.
+
+    Cada correo va en su savepoint: uno malo no revierte a los demás.
+    """
     handled = 0
     for mail in mails:
-        lead = _lead_by_email(ctx.session, mail.from_email)
-        if lead is None:
-            continue
-        injected = mail.intent == "prompt_injection" or looks_like_injection(mail.body)
-        optout = is_opt_out(mail.body) or mail.intent == "opt_out"
-        intent = "opt_out" if optout and not injected else mail.intent
-        if injected and not optout:
-            intent = "otro"
-        MessageRepository(ctx.session).add(
-            Message(
-                lead_id=lead.id,
-                thread_id=lead.id,
-                direction="in",
-                channel=_OUTREACH,
-                status="received",
-                body_text=mail.body,
-                intent=intent,
-                created_at=ctx.clock.now(),
-            )
-        )
-        handled += 1
-        if optout:
-            _suppress(ctx, lead, mail.body)
-            if _can_go(lead.status, "opt_out"):
-                transition(ctx.session, lead, "opt_out", actor="sistema", reason="opt-out")
-            continue
-        if injected:
-            EventRepository(ctx.session).append(
-                agent="inbound_poll",
-                level="warn",
-                message="inyección ignorada",
-                lead_id=lead.id,
-                meta={"obeyed": False},
-                ts=ctx.clock.now(),
-            )
-            continue
-        if lead.status == "enviado" and mail.intent in {
-            "interesado",
-            "pregunta_precio",
-            "agendar",
-            "fuera_de_oficina",
-            "otro",
-        }:
-            transition(
-                ctx.session,
-                lead,
-                "respondio",
-                actor="agente",
-                reason=mail.intent,
+        try:
+            with ctx.session.begin_nested():
+                if _ya_llegó(ctx.session, mail):
+                    continue
+                if _aplicar_un_correo(ctx, mail):
+                    handled += 1
+        except Exception as exc:
+            logger.error(
+                "inbound no aplicó uid=%s error=%s",
+                (mail.uid or "")[:64],
+                type(exc).__name__,
             )
     return handled
+
+
+def _ya_llegó(session: Session, mail: InboundMail) -> bool:
+    clave = _clave_de_correo(mail)
+    if not clave:
+        return False
+    stmt = select(Message.id).where(Message.provider_message_id == clave)
+    return session.scalar(stmt) is not None
+
+
+def _aplicar_un_correo(ctx: JobContext, mail: InboundMail) -> bool:
+    lead = _lead_by_email(ctx.session, mail.from_email)
+    if lead is None:
+        return False
+    injected = mail.intent == "prompt_injection" or looks_like_injection(mail.body)
+    optout = is_opt_out(mail.body) or mail.intent == "opt_out"
+    intent = "opt_out" if optout and not injected else mail.intent
+    if injected and not optout:
+        intent = "otro"
+    MessageRepository(ctx.session).add(
+        Message(
+            lead_id=lead.id,
+            thread_id=lead.id,
+            direction="in",
+            channel=_OUTREACH,
+            status="received",
+            body_text=mail.body,
+            intent=intent,
+            provider_message_id=_clave_de_correo(mail) or None,
+            created_at=ctx.clock.now(),
+        )
+    )
+    if optout:
+        _suppress(ctx, lead, mail.body)
+        if _can_go(lead.status, "opt_out"):
+            transition(ctx.session, lead, "opt_out", actor="sistema", reason="opt-out")
+        return True
+    if injected:
+        EventRepository(ctx.session).append(
+            agent="inbound_poll",
+            level="warn",
+            message="inyección ignorada",
+            lead_id=lead.id,
+            meta={"obeyed": False},
+            ts=ctx.clock.now(),
+        )
+        return True
+    if lead.status == "enviado" and mail.intent in {
+        "interesado",
+        "pregunta_precio",
+        "agendar",
+        "fuera_de_oficina",
+        "otro",
+    }:
+        transition(
+            ctx.session,
+            lead,
+            "respondio",
+            actor="agente",
+            reason=mail.intent,
+        )
+    return True
 
 
 def _suppress(ctx: JobContext, lead: Lead, body: str) -> None:

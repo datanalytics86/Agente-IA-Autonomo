@@ -265,18 +265,15 @@ class SuppressionRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def _limitar_espera(self) -> None:
-        if self.session.info.get("lock_timeout"):
-            return
+    def _espera_corta(self) -> None:
+        """SET LOCAL se pierde si el savepoint que lo puso se revierte. Se repite siempre."""
         bind = self.session.get_bind()
-        if bind is None or bind.dialect.name != "postgresql":
-            return
-        self.session.execute(text("SET LOCAL lock_timeout = '5s'"))
-        self.session.info["lock_timeout"] = True
+        if bind is not None and bind.dialect.name == "postgresql":
+            self.session.execute(text("SET LOCAL lock_timeout = '5s'"))
 
     def _fila(self, stmt: Select[Any]) -> Suppression | None:
         bind = self.session.get_bind()
-        self._limitar_espera()
+        self._espera_corta()
         if bind is not None and bind.dialect.name == "postgresql":
             stmt = stmt.with_for_update()
         stmt = stmt.execution_options(populate_existing=True)
@@ -316,7 +313,6 @@ class SuppressionRepository:
         if not raw_value or not raw_value.strip():
             raise ValueError("el valor a suprimir está vacío")
         digest = contact_hash(kind, raw_value)
-        self._limitar_espera()
         row = Suppression(kind=kind, value_hash=digest, reason=reason, source=source)
         try:
             with self.session.begin_nested():

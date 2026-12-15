@@ -74,7 +74,7 @@ def _preparar(email: str) -> str:
             )
         )
         fila = SuppressionRepository(session).add("email", email, reason="manual", source="admin")
-        fila.origen = "panel"
+        fila.origen = "api"
         fila.reason = "error_operador"
         lead_id = lead.id
         row_id = fila.id
@@ -146,6 +146,30 @@ def test_carrera_correccion_primero(monkeypatch: pytest.MonkeyPatch) -> None:
     _correr("primero-correccion@gmail.com", True)
 
 
+def test_lock_timeout_vuelve_a_fijarse_tras_el_savepoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", _URL)
+    reset_settings()
+    reset_engine()
+    create_all()
+    with session_scope() as session:
+        SuppressionRepository(session).add(
+            "email", "timeout@gmail.com", reason="baja", source="test"
+        )
+    with session_scope() as session:
+        repo = SuppressionRepository(session)
+        try:
+            with session.begin_nested():
+                repo.find("email", "timeout@gmail.com", lock=True)
+                raise RuntimeError("revierte el savepoint")
+        except RuntimeError:
+            pass
+        repo.find("email", "timeout@gmail.com", lock=True)
+        actual = session.execute(text("SELECT current_setting('lock_timeout')")).scalar_one()
+    assert actual in {"5s", "5000ms"}
+
+
 def test_carrera_baja_primero(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATABASE_URL", _URL)
     _correr("primero-baja@gmail.com", False)
@@ -188,10 +212,8 @@ def _carrera_insert(email: str, primero_panel: bool) -> None:
                     "email",
                     email,
                     "error_operador",
-                    via="panel",
+                    via="api",
                     actor_email="owner@example.com",
-                    canal="presencial",
-                    solicitado_at="2026-12-01T15:30:00",
                 )
         except BaseException as exc:
             errores.append(exc)

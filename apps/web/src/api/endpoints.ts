@@ -170,12 +170,26 @@ export async function fetchSuppression(): Promise<SuppressionEntry[]> {
   })
 }
 
+export function solicitudIso(valor: string): string {
+  const fecha = new Date(valor)
+  if (Number.isNaN(fecha.getTime())) return valor
+  const pad = (numero: number) => String(Math.trunc(Math.abs(numero))).padStart(2, '0')
+  const desplazamiento = -fecha.getTimezoneOffset()
+  const signo = desplazamiento >= 0 ? '+' : '-'
+  const horas = pad(Math.trunc(Math.abs(desplazamiento) / 60))
+  const minutos = pad(Math.abs(desplazamiento) % 60)
+  return (
+    `${fecha.getFullYear()}-${pad(fecha.getMonth() + 1)}-${pad(fecha.getDate())}` +
+    `T${pad(fecha.getHours())}:${pad(fecha.getMinutes())}:${pad(fecha.getSeconds())}` +
+    `${signo}${horas}:${minutos}`
+  )
+}
+
 export async function addSuppression(body: {
   email?: string
   place_id?: string
   kind?: string
   value?: string
-  reason?: string
   canal: string
   solicitado_at: string
   nota?: string
@@ -183,7 +197,11 @@ export async function addSuppression(body: {
 }): Promise<void> {
   await apiFetch<unknown>('/api/compliance/suppression', {
     method: 'POST',
-    body: JSON.stringify({ ...body, reason: body.reason?.trim() || 'baja' }),
+    body: JSON.stringify({
+      ...body,
+      reason: 'baja',
+      solicitado_at: solicitudIso(body.solicitado_at),
+    }),
   })
 }
 

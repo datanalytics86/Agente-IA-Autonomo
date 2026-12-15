@@ -48,7 +48,6 @@ function SuppressionSection() {
   const [placeId, setPlaceId] = useState('')
   const [canal, setCanal] = useState('presencial')
   const [solicitadoAt, setSolicitadoAt] = useState('')
-  const [reason, setReason] = useState('baja')
   const [nota, setNota] = useState('')
   const [correoOrigen, setCorreoOrigen] = useState('')
   const notaObligatoria = canal === 'telefono' || canal === 'otro'
@@ -59,14 +58,12 @@ function SuppressionSection() {
         place_id: placeId.trim(),
         canal,
         solicitado_at: solicitadoAt,
-        reason: reason.trim() || 'baja',
         nota: nota.trim(),
         correo_origen: canal === 'otro_correo' ? correoOrigen.trim() : undefined,
       }),
     onSuccess: async () => {
       setEmail('')
       setPlaceId('')
-      setReason('baja')
       setNota('')
       setCorreoOrigen('')
       toast.success('Supresión agregada')
@@ -125,13 +122,6 @@ function SuppressionSection() {
           type="datetime-local"
           aria-label="Fecha de la solicitud"
           onChange={(event) => setSolicitadoAt(event.target.value)}
-        />
-        <input
-          className={inputClass}
-          value={reason}
-          placeholder="Motivo"
-          aria-label="Motivo"
-          onChange={(event) => setReason(event.target.value)}
         />
         <input
           className={inputClass}

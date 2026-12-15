@@ -65,22 +65,24 @@ El origen no se elige. Lo fija el camino por el que entró la fila:
 - `panel`: el alta del formulario, con la cookie de sesión. Hoy no hay una clave de API distinta de esa cookie, así que toda petición HTTP autenticada queda como `panel`. Es la opción estricta: el cliente no puede pedir `api`.
 - `api`: solo un llamador de código que no pasa por el router. Guarda el actor que lo invocó.
 
-Una fila `worker` o con origen vacío no se corrige. Una baja del worker sobre una fila `panel` o `api` la deja en `worker` y con motivo `baja`. Un alta con un motivo que no está en la lista blanca deja la fila no corregible. Ninguno de los dos caminos se revierte.
+Una fila `worker`, `panel` o con origen vacío no se corrige. Una baja del worker sobre una fila `panel` o `api` la deja en `worker` y con motivo `baja`. Un alta con un motivo que no está en la lista blanca deja la fila no corregible. Ninguno de los dos caminos se revierte.
+
+El alta del panel es una solicitud del titular. El motivo queda fijo en `baja` y el formulario no lo pide. Si el cuerpo trae otro motivo, la API responde 422. `error_operador`, `duplicado` y `prueba` solo existen en un alta interna `api`, sin canal, nota, correo de origen ni fecha de solicitud. Si esos datos de una solicitud se mezclan con un motivo de la lista blanca, la API responde 422 y no guarda la fila.
 
 La corrección es `POST /api/compliance/suppression/{id}/correction` con la cookie y `X-CSRF-Token`. El cuerpo es `{"motive": "texto", "evidence": "texto"}`. Los dos son obligatorios: si el motivo viene vacío, responde 422 y queda auditado. La fila se bloquea con `SELECT … FOR UPDATE` y se vuelve a leer. Solo se corrige si se cumplen las cuatro:
 
-1. `origen` es `panel` o `api`.
+1. `origen` es `api`. Un alta del panel no se corrige, aunque el motivo guardado parezca de la lista blanca.
 2. El motivo guardado, en minúsculas, sin tildes y tratando igual el guion, el guion bajo y el espacio, es exactamente `error_operador`, `duplicado` o `prueba`. `Error-Operador` cuenta. Cualquier otro texto, incluido el vacío, es una baja y no se corrige.
 3. Hay un lead ligado y ese lead no tiene un mensaje entrante ni el evento `baja solicitada`. Si no se puede ligar, no se corrige.
 4. El owner escribió motivo y evidencia.
 
 Si se acepta, quedan `corrected_at` y `corrected_by` y deja de bloquear. Si el identificador estaba mal, no se revierte: se agrega el correcto con otro alta.
 
-El alta del panel pide correo y/o `place_id`, canal (`telefono`, `otro_correo`, `presencial` u `otro`), fecha y hora de la solicitud, y motivo (si no viene, queda `baja`). Quién la cargó sale de la sesión y la fecha de carga es automática. Si el canal es `telefono` u `otro`, la nota es obligatoria y no debe llevar teléfono ni RUT. Si el canal es `otro_correo`, también se cierran el correo de origen y el `place_id` del lead, en una fila nueva o en una que ya existía. Eso queda en `suppression_corrections` con resultado `manual_titular` y no se revierte.
+El alta del panel pide correo y/o `place_id`, canal (`telefono`, `otro_correo`, `presencial` u `otro`) y la fecha y hora de la solicitud. El formulario manda esa hora con el desfase local, no como si ya fuera UTC. Quién la cargó sale de la sesión y la fecha de carga es automática. Si el canal es `telefono` u `otro`, la nota es obligatoria y no debe llevar teléfono ni RUT. Si el canal es `otro_correo`, también se cierran el correo de origen y el `place_id` del lead, en una fila nueva o en una que ya existiera. Los locks van en el mismo orden que una baja del worker. Eso queda en `suppression_corrections` con resultado `manual_titular` y no se revierte.
 
 Cada intento se inserta en `suppression_corrections`. No hay endpoint para editarla ni borrarla, y se guarda sin plazo. En Postgres un trigger rechaza `UPDATE`, `DELETE` y `TRUNCATE`. El downgrade de esa tabla falla si tiene filas. El de `origen` solo saca la columna. Si la auditoría de un rechazo no se puede escribir, la respuesta sigue siendo el 4xx y el log solo lleva el id y el tipo de error.
 
-Dos altas del mismo valor se resuelven con `INSERT` y, si choca la clave, un `SELECT … FOR UPDATE`. La baja del worker gana. Dos bajas toman los locks en orden de tipo y valor, y reintentan hasta tres veces si hay deadlock. Esas transacciones usan `SET LOCAL lock_timeout`. El IMAP lee con `BODY.PEEK` y marca `\Seen` solo después del commit.
+Dos altas del mismo valor se resuelven con `INSERT` y, si choca la clave, un `SELECT … FOR UPDATE`. La baja del worker gana. Dos bajas toman los locks en orden de tipo y valor, y reintentan hasta tres veces si hay deadlock. Cada `FOR UPDATE` vuelve a fijar `SET LOCAL lock_timeout`, también después de revertir un savepoint. El IMAP lee por UID con `BODY.PEEK` y marca `\Seen` solo después del commit, si `UIDVALIDITY` no cambió. Un correo malformado no frena al resto: queda en el log con su UID y el tipo de error, sin el cuerpo, y solo entonces se marca leído para que no trabe el buzón. No se aplica como baja. Si el mismo `Message-ID` vuelve a entrar, no se duplica.
 
 La carrera se corre en el job `postgres-restore` del CI, sobre una base `carrera` nueva. En local:
 
