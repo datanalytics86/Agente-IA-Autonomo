@@ -7,7 +7,7 @@ import logging
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
-from sqlalchemy.exc import DisconnectionError, OperationalError
+from sqlalchemy.exc import DisconnectionError, IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from core.compliance import is_opt_out, looks_like_injection
@@ -454,12 +454,12 @@ def _revisar_sin_correo_claro(ctx: JobContext, mail: InboundMail, nuevo: str) ->
     if encontrados:
         _atender_leads(ctx, mail, nuevo, encontrados)
         return
-    if _repetido(ctx, mail):
+    if _repetido(ctx, mail, ""):
         return
     if not nuevo:
         logger.error("inbound sin remitente uid=%s", (mail.uid or "")[:64])
     fila = _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail)
-    _anotar_clave(ctx, mail, fila)
+    _anotar_clave(ctx, mail, fila, "")
 
 
 def _anotar_llegada(ctx: JobContext, mail: InboundMail, lead: Lead) -> None:
@@ -483,10 +483,10 @@ def _respuesta_ajena(ctx: JobContext, mail: InboundMail, nuevo: str) -> None:
     """Otra dirección solo pausa. La baja queda para el vencimiento o /baja."""
     leads = _leads_por_respuesta(ctx.session, mail)
     if not leads:
-        if _repetido(ctx, mail):
+        if _repetido(ctx, mail, ""):
             return
         fila = _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail)
-        _anotar_clave(ctx, mail, fila)
+        _anotar_clave(ctx, mail, fila, "")
         return
     _atender_leads(ctx, mail, nuevo, leads)
 
@@ -499,43 +499,51 @@ def _pausar_correo(ctx: JobContext, mail: InboundMail) -> None:
     _revisar_sin_correo_claro(ctx, mail, nuevo if "@" in nuevo else "")
 
 
-def _huella(mail: InboundMail) -> str:
-    """sha256 del Message-ID normalizado, o de remitente, fecha, asunto y cuerpo."""
+def _huella(mail: InboundMail, lead_id: str = "") -> str:
+    """sha256 del remitente y el Message-ID, por lead. Sin ID, la huella del cuerpo."""
+    remitente = (mail.from_email or "").strip().lower()
     mensaje = (mail.message_id or "").strip().lower()
     if mensaje.startswith("<") and mensaje.endswith(">") and len(mensaje) > 2:
         mensaje = mensaje[1:-1].strip()
     if mensaje:
-        semilla = mensaje
+        semilla = f"{remitente}\n{mensaje}\n{lead_id}"
     else:
         semilla = "|".join(
             (
-                (mail.from_email or "").strip().lower(),
+                remitente,
                 (mail.sent_on or "").strip(),
                 (mail.subject or "").strip(),
                 (mail.body or mail.raw or "").strip(),
+                lead_id,
             )
         )
     return hashlib.sha256(semilla.encode()).hexdigest()
 
 
-def _clave_vista(session: Session, mail: InboundMail) -> PauseKey | None:
-    return session.scalar(select(PauseKey).where(PauseKey.key_hash == _huella(mail)))
+def _clave_vista(session: Session, mail: InboundMail, lead_id: str = "") -> PauseKey | None:
+    return session.scalar(select(PauseKey).where(PauseKey.key_hash == _huella(mail, lead_id)))
 
 
-def _anotar_clave(ctx: JobContext, mail: InboundMail, pausa: SendPause | None) -> None:
+def _anotar_clave(
+    ctx: JobContext, mail: InboundMail, pausa: SendPause | None, lead_id: str = ""
+) -> None:
     from db.models import new_id
 
-    if _clave_vista(ctx.session, mail) is not None:
+    if _clave_vista(ctx.session, mail, lead_id) is not None:
         return
-    ctx.session.add(
-        PauseKey(
-            id=new_id(),
-            key_hash=_huella(mail),
-            pause_id=pausa.id if pausa is not None else None,
-            group_id=pausa.group_id if pausa is not None else None,
-        )
+    fila = PauseKey(
+        id=new_id(),
+        key_hash=_huella(mail, lead_id),
+        pause_id=pausa.id if pausa is not None else None,
+        group_id=pausa.group_id if pausa is not None else None,
     )
-    ctx.session.flush()
+    try:
+        with ctx.session.begin_nested():
+            ctx.session.add(fila)
+            ctx.session.flush()
+    except IntegrityError:
+        if fila in ctx.session:
+            ctx.session.expunge(fila)
 
 
 def _sumar_pausa(ctx: JobContext, pause_id: str | None) -> None:
@@ -548,8 +556,8 @@ def _sumar_pausa(ctx: JobContext, pause_id: str | None) -> None:
     pausa.last_at = ctx.clock.now()
 
 
-def _repetido(ctx: JobContext, mail: InboundMail) -> bool:
-    vista = _clave_vista(ctx.session, mail)
+def _repetido(ctx: JobContext, mail: InboundMail, lead_id: str = "") -> bool:
+    vista = _clave_vista(ctx.session, mail, lead_id)
     if vista is None:
         return False
     _sumar_pausa(ctx, vista.pause_id)
@@ -558,18 +566,14 @@ def _repetido(ctx: JobContext, mail: InboundMail) -> bool:
 
 def _atender_leads(ctx: JobContext, mail: InboundMail, nuevo: str, leads: list[Lead]) -> None:
     ahora = ctx.clock.now()
-    if _clave_vista(ctx.session, mail) is not None:
-        for lead in leads:
+    for lead in leads:
+        if _clave_vista(ctx.session, mail, lead.id) is not None:
             _ya_llegó(ctx.session, mail, lead, ahora)
             _pausa_lead_y_direccion(ctx, mail, lead, nuevo, crear=False)
-        return
-    ancla: SendPause | None = None
-    for lead in leads:
+            continue
         _anotar_llegada(ctx, mail, lead)
         fila = _pausa_lead_y_direccion(ctx, mail, lead, nuevo)
-        if ancla is None:
-            ancla = fila
-    _anotar_clave(ctx, mail, ancla)
+        _anotar_clave(ctx, mail, fila, lead.id)
 
 
 def _ya_llegó(session: Session, mail: InboundMail, lead: Lead, now: datetime) -> bool:

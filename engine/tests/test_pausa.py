@@ -1489,7 +1489,7 @@ def test_la_dedupe_sin_lead_no_guarda_la_direccion(session: Session) -> None:
     clave = session.scalar(select(PauseKey))
     assert clave is not None
     assert clave.pause_id == pausa.id
-    assert clave.key_hash == hashlib.sha256(b"tercero@gmail.com").hexdigest()
+    assert clave.key_hash == hashlib.sha256(b"tercero@gmail.com\ntercero@gmail.com\n").hexdigest()
     assert "tercero" not in clave.key_hash
     levantar(session, pausa.id, "no es baja", actor="owner@example.com", now=_AHORA)
     assert not (pausa.excerpt or "").strip()
@@ -1654,3 +1654,112 @@ def test_baja_en_subdominio_propio_no_cierra_el_dominio(
         ],
     )
     assert _baja(session, "domain", "xcorreo-propio.test") is not None
+
+
+def test_el_mismo_message_id_pausa_a_cada_lead(session: Session) -> None:
+    bea = _lead(session, "bea@estudio-bea.cl", "place-bea", "Bea")
+    carla = _lead(session, "carla@estudio-carla.cl", "place-carla", "Carla")
+    _saliente(session, bea, "<sale-bea@estudio.cl>")
+    _saliente(session, carla, "<sale-carla@estudio.cl>")
+    ctx = _ctx(session)
+    comun = dict(body="por favor baja", intent="opt_out", message_id="<1@localhost>")
+    apply_inbound(
+        ctx,
+        [
+            InboundMail(
+                from_email="otro@gmail.com",
+                in_reply_to="<sale-bea@estudio.cl>",
+                **comun,
+            )
+        ],
+    )
+    apply_inbound(
+        ctx,
+        [
+            InboundMail(
+                from_email="otro@gmail.com",
+                in_reply_to="<sale-carla@estudio.cl>",
+                **comun,
+            )
+        ],
+    )
+    assert is_suppressed(session, bea) is True
+    assert is_suppressed(session, carla) is True
+    assert {fila.lead_id for fila in session.scalars(select(SendPause))} >= {bea.id, carla.id}
+
+
+def test_el_mismo_message_id_pausa_cada_direccion_sin_calce(session: Session) -> None:
+    ctx = _ctx(session)
+    for direccion in ("una@gmail.com", "otra@gmail.com"):
+        apply_inbound(
+            ctx,
+            [
+                InboundMail(
+                    from_email=direccion,
+                    body="por favor baja",
+                    intent="opt_out",
+                    in_reply_to="<no-calza-b36@x>",
+                    message_id="<1@localhost>",
+                )
+            ],
+        )
+    pausas = list(session.scalars(select(SendPause)))
+    assert len(pausas) == 2
+    assert len({fila.email_hash for fila in pausas}) == 2
+
+
+def test_respaldo_marca_el_segundo_id(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    def rompe(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("aplica")
+
+    monkeypatch.setattr("worker.sending._respuesta_ajena", rompe)
+    ctx = _ctx(session)
+    primero = InboundMail(
+        from_email="respaldo-b37@gmail.com",
+        body="por favor baja",
+        intent="opt_out",
+        message_id="<b37-uno@x>",
+        uid="71",
+    )
+    segundo = InboundMail(
+        from_email="respaldo-b37@gmail.com",
+        body="por favor baja otra",
+        intent="opt_out",
+        message_id="<b37-dos@x>",
+        uid="72",
+    )
+    apply_inbound(ctx, [primero])
+    apply_inbound(ctx, [segundo])
+    pausa = session.scalar(select(SendPause).where(SendPause.status == "abierta"))
+    assert pausa is not None
+    levantar(session, pausa.id, "no es baja", actor="owner@example.com", now=_AHORA)
+    apply_inbound(ctx, [segundo])
+    assert session.scalars(select(SendPause).where(SendPause.status == "abierta")).all() == []
+
+
+def test_carrera_al_insertar_la_clave_es_repetido(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    excluidos: list[str] = []
+
+    class _Puerto:
+        def excluir_ack(self, uid: str) -> None:
+            excluidos.append(uid)
+
+    ctx = _ctx(session)
+    ctx.ports.inbound = _Puerto()  # type: ignore[assignment]
+    correo = InboundMail(
+        from_email="carrera-clave@gmail.com",
+        body="por favor baja",
+        intent="opt_out",
+        in_reply_to="<no-carrera@x>",
+        message_id="<carrera-clave@x>",
+        uid="n12",
+    )
+    apply_inbound(ctx, [correo])
+    monkeypatch.setattr("worker.sending._clave_vista", lambda *_args, **_kwargs: None)
+    apply_inbound(ctx, [correo])
+    assert excluidos == []
+    assert len(session.scalars(select(SendPause)).all()) == 1
+    assert len(session.scalars(select(PauseKey)).all()) == 1
+    assert session.scalar(select(PauseKey)) is not None
