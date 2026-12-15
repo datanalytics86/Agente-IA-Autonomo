@@ -7,7 +7,7 @@ import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import DisconnectionError, IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -498,9 +498,20 @@ def _pausar_correo(ctx: JobContext, mail: InboundMail) -> None:
     _revisar_sin_correo_claro(ctx, mail, nuevo if "@" in nuevo else "")
 
 
+def _remitente(valor: str | None) -> str:
+    """Dirección del From, sin el nombre. Vacío si no hay correo."""
+    from email.utils import parseaddr
+
+    _, direccion = parseaddr(valor or "")
+    direccion = (direccion or "").strip().lower()
+    if "@" not in direccion:
+        return ""
+    return direccion
+
+
 def _huella(mail: InboundMail, lead_id: str = "") -> str:
     """sha256 del remitente y el Message-ID, por lead. Sin ID, la huella del cuerpo."""
-    remitente = (mail.from_email or "").strip().lower()
+    remitente = _remitente(mail.from_email)
     mensaje = (mail.message_id or "").strip().lower()
     if mensaje.startswith("<") and mensaje.endswith(">") and len(mensaje) > 2:
         mensaje = mensaje[1:-1].strip()
@@ -556,11 +567,17 @@ def _abrir_con_clave(
 def _sumar_pausa(ctx: JobContext, pause_id: str | None) -> None:
     if not pause_id:
         return
+    ctx.session.execute(
+        update(SendPause)
+        .where(SendPause.id == pause_id)
+        .values(
+            count=func.coalesce(SendPause.count, 1) + 1,
+            last_at=ctx.clock.now(),
+        )
+    )
     pausa = ctx.session.get(SendPause, pause_id)
-    if pausa is None:
-        return
-    pausa.count = int(pausa.count or 1) + 1
-    pausa.last_at = ctx.clock.now()
+    if pausa is not None:
+        ctx.session.expire(pausa)
 
 
 def _repetido(ctx: JobContext, mail: InboundMail, lead_id: str = "") -> bool:
@@ -583,15 +600,14 @@ def _atender_leads(ctx: JobContext, mail: InboundMail, nuevo: str, leads: list[L
             _visto(ctx, mail, lead, nuevo, ahora)
             continue
 
-        def paso(titular: Lead = lead) -> SendPause | None:
-            _anotar_llegada(ctx, mail, titular)
-            return _pausa_lead_y_direccion(ctx, mail, titular, nuevo)
-
         try:
             with ctx.session.begin_nested():
-                _insertar_clave(ctx, mail, paso(), lead.id)
+                pausa = _pausa_lead_y_direccion(ctx, mail, lead, nuevo)
+                _anotar_llegada(ctx, mail, lead)
+                _insertar_clave(ctx, mail, pausa, lead.id)
         except IntegrityError:
-            _visto(ctx, mail, lead, nuevo, ahora)
+            _ya_llegó(ctx.session, mail, lead, ahora)
+            _repetido(ctx, mail, lead.id)
 
 
 def _ya_llegó(session: Session, mail: InboundMail, lead: Lead, now: datetime) -> bool:

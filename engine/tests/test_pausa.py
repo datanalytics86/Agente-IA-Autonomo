@@ -1769,6 +1769,48 @@ def test_la_baja_del_propio_no_la_tapa_un_message_id_ajeno(session: Session) -> 
     assert _baja(session, "email", "bea@estudio-bea-f1.cl") is not None
 
 
+@pytest.mark.parametrize(
+    "desde",
+    [
+        "Nombre <x@otra.cl>",
+        '"Nombre Apellido" <x@otra.cl>',
+        "<x@otra.cl>",
+        "x@otra.cl",
+    ],
+)
+def test_from_con_nombre_tras_lift_no_reabre(session: Session, desde: str) -> None:
+    ctx = _ctx(session)
+    apply_inbound(
+        ctx,
+        [
+            InboundMail(
+                from_email=desde,
+                body="por favor baja",
+                intent="opt_out",
+                in_reply_to="<no-nombre@x>",
+                message_id="<nombre@x>",
+            )
+        ],
+    )
+    pausa = session.scalar(select(SendPause))
+    assert pausa is not None
+    levantar(session, pausa.id, "no es baja", actor="owner@example.com", now=_AHORA)
+    apply_inbound(
+        ctx,
+        [
+            InboundMail(
+                from_email="x@otra.cl",
+                body="por favor baja",
+                intent="opt_out",
+                in_reply_to="<no-nombre@x>",
+                message_id="<nombre@x>",
+            )
+        ],
+    )
+    assert len(session.scalars(select(PauseKey)).all()) == 1
+    assert session.scalars(select(SendPause).where(SendPause.status == "abierta")).all() == []
+
+
 def test_reentrega_con_remitente_en_mayusculas(session: Session) -> None:
     ctx = _ctx(session)
     apply_inbound(

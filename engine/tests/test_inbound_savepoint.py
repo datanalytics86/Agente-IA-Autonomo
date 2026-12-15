@@ -317,8 +317,14 @@ def test_downgrade_de_grupo_no_borra_en_postgres(monkeypatch: pytest.MonkeyPatch
         _borrar(nombre)
 
 
-def test_dos_conexiones_dejan_una_pausa(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Dos workers, el mismo correo. Gana una pausa y una clave."""
+@pytest.mark.parametrize(
+    ("conexiones", "con_lead"),
+    [(2, False), (2, True), (4, False), (4, True)],
+)
+def test_dos_conexiones_dejan_una_pausa(
+    monkeypatch: pytest.MonkeyPatch, conexiones: int, con_lead: bool
+) -> None:
+    """Varios workers, el mismo correo. Una pausa ganadora, una clave, todos con ack."""
     nombre, url = _base_nueva()
     monkeypatch.setenv("DATABASE_URL", url)
     reset_settings()
@@ -329,7 +335,7 @@ def test_dos_conexiones_dejan_una_pausa(monkeypatch: pytest.MonkeyPatch) -> None
             conn.execute(
                 text(
                     "CREATE FUNCTION espera_carrera() RETURNS trigger LANGUAGE plpgsql AS $$ "
-                    "BEGIN PERFORM pg_sleep(0.6); RETURN NEW; END $$"
+                    "BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$"
                 )
             )
             conn.execute(
@@ -338,21 +344,40 @@ def test_dos_conexiones_dejan_una_pausa(monkeypatch: pytest.MonkeyPatch) -> None
                     "FOR EACH ROW EXECUTE PROCEDURE espera_carrera()"
                 )
             )
+        if con_lead:
+            with session_scope() as sesion:
+                lead = _lead(
+                    sesion,
+                    business=f"Carrera {conexiones}",
+                    email="bea@estudio-carrera.cl",
+                    place=f"place-carrera-{conexiones}",
+                )
+                sesion.add(
+                    Message(
+                        lead_id=lead.id,
+                        thread_id=lead.id,
+                        direction="out",
+                        channel="email_outreach",
+                        status="sent",
+                        body_text="hola",
+                        provider_message_id="<sale-carrera@estudio.cl>",
+                    )
+                )
         excluidos: list[str] = []
         errores: list[BaseException] = []
-        barrera = threading.Barrier(2)
+        barrera = threading.Barrier(conexiones)
 
         class _Puerto:
             def excluir_ack(self, uid: str) -> None:
                 excluidos.append(uid)
 
         def correr() -> None:
-            barrera.wait(timeout=10)
+            barrera.wait(timeout=15)
             correo = InboundMail(
-                from_email="carrera@gmail.com",
+                from_email="x@otra.cl" if con_lead else "carrera@gmail.com",
                 body="por favor baja",
                 intent="opt_out",
-                in_reply_to="<no-carrera-real@x>",
+                in_reply_to="<sale-carrera@estudio.cl>" if con_lead else "<no-carrera-real@x>",
                 message_id="<carrera-real@x>",
                 uid="b38",
             )
@@ -369,21 +394,24 @@ def test_dos_conexiones_dejan_una_pausa(monkeypatch: pytest.MonkeyPatch) -> None
             except Exception as exc:
                 errores.append(exc)
 
-        uno = threading.Thread(target=correr)
-        dos = threading.Thread(target=correr)
-        uno.start()
-        dos.start()
-        uno.join(timeout=30)
-        dos.join(timeout=30)
-        assert not uno.is_alive() and not dos.is_alive()
+        hilos = [threading.Thread(target=correr) for _ in range(conexiones)]
+        for hilo in hilos:
+            hilo.start()
+        for hilo in hilos:
+            hilo.join(timeout=40)
+        assert not any(hilo.is_alive() for hilo in hilos)
         assert errores == []
         assert excluidos == []
         with session_scope() as sesion:
             abiertas = list(sesion.scalars(select(SendPause).where(SendPause.status == "abierta")))
             claves = list(sesion.scalars(select(PauseKey)))
-        assert len(abiertas) == 1
-        assert len(claves) == 1
-        assert abiertas[0].count == 2
+            assert len(claves) == 1
+            if con_lead:
+                assert len({pausa.group_id for pausa in abiertas}) == 1
+            else:
+                assert len(abiertas) == 1
+            ganadora = sesion.get(SendPause, claves[0].pause_id)
+            assert ganadora is not None and ganadora.count == conexiones
     finally:
         reset_engine()
         reset_settings()
