@@ -1763,3 +1763,35 @@ def test_carrera_al_insertar_la_clave_es_repetido(
     assert len(session.scalars(select(SendPause)).all()) == 1
     assert len(session.scalars(select(PauseKey)).all()) == 1
     assert session.scalar(select(PauseKey)) is not None
+
+
+def test_reentrega_con_remitente_en_mayusculas(session: Session) -> None:
+    ctx = _ctx(session)
+    apply_inbound(
+        ctx,
+        [
+            InboundMail(
+                from_email="Suelto@Gmail.com",
+                body="por favor baja",
+                intent="opt_out",
+                in_reply_to="<no-mayus@x>",
+                message_id="<Mayus@X>",
+            )
+        ],
+    )
+    pausa = session.scalar(select(SendPause))
+    assert pausa is not None
+    levantar(session, pausa.id, "no es baja", actor="owner@example.com", now=_AHORA)
+    apply_inbound(
+        ctx,
+        [
+            InboundMail(
+                from_email="suelto@gmail.com",
+                body="por favor baja",
+                intent="opt_out",
+                in_reply_to="<no-mayus@x>",
+                message_id="<mayus@x>",
+            )
+        ],
+    )
+    assert session.scalars(select(SendPause).where(SendPause.status == "abierta")).all() == []

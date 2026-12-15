@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import random
+import threading
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -19,9 +20,9 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 
 from core.config import reset_settings
-from db.models import Lead, Message
+from db.models import Lead, Message, PauseKey, SendPause
 from db.repositories import LeadRepository, MessageRepository
-from db.session import create_all, reset_engine, session_scope
+from db.session import create_all, get_engine, reset_engine, session_scope
 from worker.clock import FakeClock
 from worker.defaults import build_default_ports
 from worker.ports import InboundMail, JobContext
@@ -303,6 +304,79 @@ def test_downgrade_de_grupo_no_borra_en_postgres(monkeypatch: pytest.MonkeyPatch
         motor.dispose()
         assert grupo == "grupo-1"
     finally:
+        _borrar(nombre)
+
+
+def test_dos_conexiones_dejan_una_pausa(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Dos workers, el mismo correo. Gana una pausa y una clave."""
+    nombre, url = _base_nueva()
+    monkeypatch.setenv("DATABASE_URL", url)
+    reset_settings()
+    reset_engine()
+    try:
+        create_all()
+        with get_engine().begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE FUNCTION espera_carrera() RETURNS trigger LANGUAGE plpgsql AS $$ "
+                    "BEGIN PERFORM pg_sleep(0.6); RETURN NEW; END $$"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE TRIGGER espera_carrera BEFORE INSERT ON pause_keys "
+                    "FOR EACH ROW EXECUTE PROCEDURE espera_carrera()"
+                )
+            )
+        excluidos: list[str] = []
+        errores: list[BaseException] = []
+        barrera = threading.Barrier(2)
+
+        class _Puerto:
+            def excluir_ack(self, uid: str) -> None:
+                excluidos.append(uid)
+
+        def correr() -> None:
+            barrera.wait(timeout=10)
+            correo = InboundMail(
+                from_email="dos-sesiones@gmail.com",
+                body="por favor baja",
+                intent="opt_out",
+                in_reply_to="<no-dos-sesiones@x>",
+                message_id="<dos-sesiones@x>",
+                uid="b38",
+            )
+            try:
+                with session_scope() as sesion:
+                    ctx = JobContext(
+                        session=sesion,
+                        clock=FakeClock(datetime(2026, 3, 2, 15, 0, tzinfo=UTC)),
+                        rng=random.Random(1),
+                        ports=build_default_ports(),
+                    )
+                    ctx.ports.inbound = _Puerto()  # type: ignore[assignment]
+                    apply_inbound(ctx, [correo])
+            except Exception as exc:
+                errores.append(exc)
+
+        uno = threading.Thread(target=correr)
+        dos = threading.Thread(target=correr)
+        uno.start()
+        dos.start()
+        uno.join(timeout=30)
+        dos.join(timeout=30)
+        assert not uno.is_alive() and not dos.is_alive()
+        assert errores == []
+        assert excluidos == []
+        with session_scope() as sesion:
+            abiertas = list(sesion.scalars(select(SendPause).where(SendPause.status == "abierta")))
+            claves = list(sesion.scalars(select(PauseKey)))
+        assert len(abiertas) == 1
+        assert len(claves) == 1
+        assert abiertas[0].count == 2
+    finally:
+        reset_engine()
+        reset_settings()
         _borrar(nombre)
 
 

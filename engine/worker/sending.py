@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
@@ -458,8 +459,12 @@ def _revisar_sin_correo_claro(ctx: JobContext, mail: InboundMail, nuevo: str) ->
         return
     if not nuevo:
         logger.error("inbound sin remitente uid=%s", (mail.uid or "")[:64])
-    fila = _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail)
-    _anotar_clave(ctx, mail, fila, "")
+    _abrir_con_clave(
+        ctx,
+        mail,
+        "",
+        lambda: _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail),
+    )
 
 
 def _anotar_llegada(ctx: JobContext, mail: InboundMail, lead: Lead) -> None:
@@ -485,8 +490,12 @@ def _respuesta_ajena(ctx: JobContext, mail: InboundMail, nuevo: str) -> None:
     if not leads:
         if _repetido(ctx, mail, ""):
             return
-        fila = _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail)
-        _anotar_clave(ctx, mail, fila, "")
+        _abrir_con_clave(
+            ctx,
+            mail,
+            "",
+            lambda: _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail),
+        )
         return
     _atender_leads(ctx, mail, nuevo, leads)
 
@@ -524,26 +533,34 @@ def _clave_vista(session: Session, mail: InboundMail, lead_id: str = "") -> Paus
     return session.scalar(select(PauseKey).where(PauseKey.key_hash == _huella(mail, lead_id)))
 
 
-def _anotar_clave(
-    ctx: JobContext, mail: InboundMail, pausa: SendPause | None, lead_id: str = ""
+def _insertar_clave(
+    ctx: JobContext, mail: InboundMail, pausa: SendPause | None, lead_id: str
 ) -> None:
     from db.models import new_id
 
-    if _clave_vista(ctx.session, mail, lead_id) is not None:
-        return
-    fila = PauseKey(
-        id=new_id(),
-        key_hash=_huella(mail, lead_id),
-        pause_id=pausa.id if pausa is not None else None,
-        group_id=pausa.group_id if pausa is not None else None,
+    ctx.session.add(
+        PauseKey(
+            id=new_id(),
+            key_hash=_huella(mail, lead_id),
+            pause_id=pausa.id if pausa is not None else None,
+            group_id=pausa.group_id if pausa is not None else None,
+        )
     )
+    ctx.session.flush()
+
+
+def _abrir_con_clave(
+    ctx: JobContext,
+    mail: InboundMail,
+    lead_id: str,
+    paso: Callable[[], SendPause | None],
+) -> None:
+    """Pausa y clave en un savepoint. Si la clave choca, no queda la pausa."""
     try:
         with ctx.session.begin_nested():
-            ctx.session.add(fila)
-            ctx.session.flush()
+            _insertar_clave(ctx, mail, paso(), lead_id)
     except IntegrityError:
-        if fila in ctx.session:
-            ctx.session.expunge(fila)
+        _repetido(ctx, mail, lead_id)
 
 
 def _sumar_pausa(ctx: JobContext, pause_id: str | None) -> None:
@@ -564,16 +581,27 @@ def _repetido(ctx: JobContext, mail: InboundMail, lead_id: str = "") -> bool:
     return True
 
 
+def _visto(ctx: JobContext, mail: InboundMail, lead: Lead, nuevo: str, ahora: datetime) -> None:
+    _ya_llegó(ctx.session, mail, lead, ahora)
+    _pausa_lead_y_direccion(ctx, mail, lead, nuevo, crear=False)
+
+
 def _atender_leads(ctx: JobContext, mail: InboundMail, nuevo: str, leads: list[Lead]) -> None:
     ahora = ctx.clock.now()
     for lead in leads:
         if _clave_vista(ctx.session, mail, lead.id) is not None:
-            _ya_llegó(ctx.session, mail, lead, ahora)
-            _pausa_lead_y_direccion(ctx, mail, lead, nuevo, crear=False)
+            _visto(ctx, mail, lead, nuevo, ahora)
             continue
-        _anotar_llegada(ctx, mail, lead)
-        fila = _pausa_lead_y_direccion(ctx, mail, lead, nuevo)
-        _anotar_clave(ctx, mail, fila, lead.id)
+
+        def paso(titular: Lead = lead) -> SendPause | None:
+            _anotar_llegada(ctx, mail, titular)
+            return _pausa_lead_y_direccion(ctx, mail, titular, nuevo)
+
+        try:
+            with ctx.session.begin_nested():
+                _insertar_clave(ctx, mail, paso(), lead.id)
+        except IntegrityError:
+            _visto(ctx, mail, lead, nuevo, ahora)
 
 
 def _ya_llegó(session: Session, mail: InboundMail, lead: Lead, now: datetime) -> bool:
