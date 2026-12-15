@@ -750,9 +750,7 @@ def test_downgrade_de_pausa_no_borra_extracto(
     assert "lead_id" not in columnas
 
 
-def test_downgrade_de_grupo_no_borra(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_downgrade_de_grupo_no_borra(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     url = f"sqlite:///{(tmp_path / 'grupo-down.db').as_posix()}"
     monkeypatch.setenv("DATABASE_URL", url)
     env = os.environ.copy()
