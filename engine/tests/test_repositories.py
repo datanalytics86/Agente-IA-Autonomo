@@ -689,3 +689,62 @@ def test_downgrade_de_auditoria_no_borra_filas(
     engine.dispose()
     assert "suppression_corrections" not in nombres
     assert "suppression" in nombres
+
+
+def test_downgrade_de_pausa_no_borra_extracto(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    url = f"sqlite:///{(tmp_path / 'pausa-down.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    env = os.environ.copy()
+
+    def alembic(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "alembic", *args],
+            cwd=ENGINE,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    subida = alembic("upgrade", "head")
+    assert subida.returncode == 0, subida.stderr + subida.stdout
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO send_pauses "
+                "(id, raw_text, opened_at, due_at, status, count, last_at, "
+                "excerpt, actor_email, lead_id) "
+                "VALUES ('p1', 'crudo', '2026-03-02 15:00:00', '2026-03-04 15:00:00', "
+                "'baja', 1, '2026-03-04 15:00:00', 'pidió la baja', "
+                "'owner@example.com', 'lead-1')"
+            )
+        )
+    engine.dispose()
+    bajada = alembic("downgrade", "e4b1c0d92a17")
+    assert bajada.returncode != 0
+    assert "no los borra" in bajada.stderr + bajada.stdout
+    engine = create_engine(url)
+    with engine.connect() as conn:
+        fila = conn.execute(
+            text("SELECT excerpt, actor_email, lead_id FROM send_pauses WHERE id = 'p1'")
+        ).one()
+    engine.dispose()
+    assert fila == ("pidió la baja", "owner@example.com", "lead-1")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM send_pauses"))
+    engine.dispose()
+    vacia = alembic("downgrade", "e4b1c0d92a17")
+    assert vacia.returncode == 0, vacia.stderr + vacia.stdout
+    engine = create_engine(url)
+    with engine.connect() as conn:
+        columnas = {col["name"] for col in inspect(engine).get_columns("send_pauses")}
+        queda = conn.execute(text("SELECT count(*) FROM send_pauses")).scalar_one()
+    engine.dispose()
+    assert queda == 0
+    assert "excerpt" not in columnas
+    assert "actor_email" not in columnas
+    assert "lead_id" not in columnas

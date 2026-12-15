@@ -189,3 +189,69 @@ def test_un_nulo_no_revierte_el_lote(monkeypatch: pytest.MonkeyPatch) -> None:
         reset_engine()
         reset_settings()
         _borrar(nombre)
+
+
+def test_downgrade_de_extracto_es_atomico_en_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from sqlalchemy import inspect
+
+    nombre, url = _base_nueva()
+    monkeypatch.setenv("DATABASE_URL", url)
+    env = os.environ.copy()
+    engine_dir = Path(__file__).resolve().parents[1]
+
+    def alembic(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "alembic", *args],
+            cwd=engine_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    try:
+        subida = alembic("upgrade", "head")
+        assert subida.returncode == 0, subida.stderr + subida.stdout
+        motor = create_engine(url)
+        with motor.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO send_pauses "
+                    "(id, raw_text, opened_at, due_at, status, count, last_at, "
+                    "excerpt, actor_email, lead_id) "
+                    "VALUES ('p1', 'crudo', '2026-03-02 15:00:00+00', "
+                    "'2026-03-04 15:00:00+00', 'baja', 1, '2026-03-04 15:00:00+00', "
+                    "'pidió la baja', 'owner@example.com', 'lead-1')"
+                )
+            )
+        motor.dispose()
+        bajada = alembic("downgrade", "e4b1c0d92a17")
+        assert bajada.returncode != 0
+        assert "no los borra" in bajada.stderr + bajada.stdout
+        motor = create_engine(url)
+        with motor.connect() as conn:
+            fila = conn.execute(
+                text("SELECT excerpt, actor_email, lead_id FROM send_pauses WHERE id = 'p1'")
+            ).one()
+            version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+        motor.dispose()
+        assert fila == ("pidió la baja", "owner@example.com", "lead-1")
+        assert version == "f7c2a1e04b56"
+        motor = create_engine(url)
+        with motor.begin() as conn:
+            conn.execute(text("DELETE FROM send_pauses"))
+        motor.dispose()
+        vacia = alembic("downgrade", "e4b1c0d92a17")
+        assert vacia.returncode == 0, vacia.stderr + vacia.stdout
+        motor = create_engine(url)
+        columnas = {col["name"] for col in inspect(motor).get_columns("send_pauses")}
+        motor.dispose()
+        assert "excerpt" not in columnas
+        assert "actor_email" not in columnas
+        assert "lead_id" not in columnas
+    finally:
+        _borrar(nombre)

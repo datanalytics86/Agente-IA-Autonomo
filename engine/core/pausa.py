@@ -87,15 +87,25 @@ def abrir(
     return fila
 
 
+def ids_vencidas(session: Session, now: datetime) -> list[str]:
+    stmt = select(SendPause.id).where(SendPause.status == "abierta", SendPause.due_at <= now)
+    return list(session.scalars(stmt).all())
+
+
+def vencer_una(session: Session, row_id: str, now: datetime) -> bool:
+    fila = session.get(SendPause, row_id)
+    if fila is None or fila.status != "abierta" or not fila.lead_id or fila.due_at > now:
+        return False
+    _a_baja(session, fila, fila.lead_id)
+    return True
+
+
 def vencer(session: Session, now: datetime) -> int:
     """Una pausa con lead vencida pasa a la misma baja que un opt-out. No borra la fila."""
-    stmt = select(SendPause).where(SendPause.status == "abierta", SendPause.due_at <= now)
     hechas = 0
-    for fila in session.scalars(stmt).all():
-        if not fila.lead_id:
-            continue
-        _a_baja(session, fila, fila.lead_id)
-        hechas += 1
+    for row_id in ids_vencidas(session, now):
+        if vencer_una(session, row_id, now):
+            hechas += 1
     return hechas
 
 
@@ -125,7 +135,13 @@ def levantar(
     return fila
 
 
-def convertir(session: Session, row_id: str, lead_id: str | None = None) -> SendPause:
+def convertir(
+    session: Session,
+    row_id: str,
+    lead_id: str | None = None,
+    *,
+    actor: str = "",
+) -> SendPause:
     fila = session.get(SendPause, row_id)
     if fila is None or fila.status != "abierta":
         raise ValueError("la pausa no está abierta")
@@ -133,6 +149,9 @@ def convertir(session: Session, row_id: str, lead_id: str | None = None) -> Send
     if not elegido:
         raise ValueError("falta el lead")
     _a_baja(session, fila, elegido)
+    if actor:
+        fila.actor_email = actor
+        session.flush()
     return fila
 
 
@@ -165,6 +184,8 @@ def borrar_crudo_de_lead(session: Session, lead: object) -> None:
         return
     for fila in session.scalars(select(SendPause).where(or_(*claves))).all():
         fila.raw_text = ""
+        fila.excerpt = ""
+        fila.note = ""
     session.flush()
 
 

@@ -256,6 +256,20 @@ class _InboundBridge:
             if "<" in raw_from and ">" in raw_from:
                 email = raw_from.split("<", 1)[1].split(">", 1)[0].strip()
             if "@" not in email:
+                found.append(
+                    InboundMail(
+                        from_email="",
+                        body=body,
+                        intent="otro",
+                        uid=uid,
+                        message_id=str(getattr(mail, "message_id", "") or ""),
+                        subject=str(getattr(mail, "subject", "") or ""),
+                        sent_on=str(getattr(mail, "sent_on", "") or ""),
+                        raw=str(getattr(mail, "raw_text", "") or ""),
+                        in_reply_to=str(getattr(mail, "in_reply_to", "") or ""),
+                        references=str(getattr(mail, "references", "") or ""),
+                    )
+                )
                 continue
             if is_opt_out(body):
                 intent = "opt_out"

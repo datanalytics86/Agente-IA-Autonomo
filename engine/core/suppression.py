@@ -580,6 +580,7 @@ def record_opt_out(
     reason: str,
     text: str | None = None,
     verbatim: bool = False,
+    extra_email: str | None = None,
 ) -> list[Suppression]:
     """Cierra el correo y el estudio. Un dominio compartido no se cierra.
 
@@ -596,6 +597,7 @@ def record_opt_out(
                     reason=reason,
                     text=text,
                     verbatim=verbatim,
+                    extra_email=extra_email,
                 )
         except Exception as exc:
             ultimo = exc
@@ -613,6 +615,7 @@ def _grabar_baja(
     reason: str,
     text: str | None,
     verbatim: bool,
+    extra_email: str | None = None,
 ) -> list[Suppression]:
     repo = SuppressionRepository(session)
     if verbatim:
@@ -645,6 +648,9 @@ def _grabar_baja(
     site = _dominio_de_sitio(normalize_host(getattr(lead, "website_url", None) or ""), host)
     if site:
         objetivos.append(("domain", site, None, False))
+    ajeno = normalize_email(extra_email or "")
+    if ajeno and "@" in ajeno and ajeno != email:
+        objetivos.append(("email", ajeno, None, False))
     objetivos.sort(key=lambda item: (item[0], _clave_de_lock(item[0], item[1])))
     return [
         _store(

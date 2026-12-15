@@ -1166,6 +1166,35 @@ def test_motivo_vacio_guardado_no_se_corrige(client: TestClient) -> None:
     assert negada.json()["error"]["message"] == "el motivo no es corregible"
 
 
+def test_vencimiento_revision_por_api_no_se_corrige(client: TestClient) -> None:
+    from db.models import Suppression
+
+    headers = _login(client)
+    with session_scope() as session:
+        row_id = _interna(session, "vence-api@estudio.cl", "vencimiento_revision")
+        _lead(
+            session,
+            business="Vence Api",
+            contact_email="vence-api@estudio.cl",
+            place_id="place-vence-api",
+            status="enviado",
+        )
+        fila = session.get(Suppression, row_id)
+        assert fila is not None
+        assert fila.origen == "api"
+        assert fila.reason == "vencimiento_revision"
+    negada = client.post(
+        f"/api/compliance/suppression/{row_id}/correction",
+        headers=headers,
+        json={"evidence": "no era una baja", "motive": "revisión"},
+    )
+    assert negada.status_code == 422
+    assert negada.json()["error"]["message"] == "el motivo no es corregible"
+    with session_scope() as session:
+        fila = session.get(Suppression, row_id)
+        assert fila is not None and fila.corrected_at is None
+
+
 def test_motivo_vacio_de_la_correccion_se_rechaza(client: TestClient) -> None:
     from db.models import SuppressionCorrection
 
@@ -2031,3 +2060,4 @@ def test_pausa_http_exige_sesion_csrf_nota_y_plazo(client: TestClient) -> None:
         assert guardada is not None
         assert guardada.status == "baja"
         assert guardada.raw_text == ""
+        assert guardada.actor_email == _EMAIL

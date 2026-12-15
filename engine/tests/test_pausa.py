@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, date, datetime
 from pathlib import Path
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -27,17 +29,44 @@ _SANTIAGO = ZoneInfo("America/Santiago")
 _VENCE = date(2026, 3, 10)
 
 
+def _base_pg(externa: str) -> tuple[str, str]:
+    nombre = "pausa_" + uuid4().hex[:12]
+    admin = externa.rsplit("/", 1)[0] + "/postgres"
+    motor = create_engine(admin, isolation_level="AUTOCOMMIT")
+    with motor.connect() as conn:
+        conn.execute(text(f'CREATE DATABASE "{nombre}"'))
+    motor.dispose()
+    return nombre, externa.rsplit("/", 1)[0] + "/" + nombre
+
+
+def _borrar_pg(externa: str, nombre: str) -> None:
+    admin = externa.rsplit("/", 1)[0] + "/postgres"
+    motor = create_engine(admin, isolation_level="AUTOCOMMIT")
+    with motor.connect() as conn:
+        conn.execute(text(f'DROP DATABASE IF EXISTS "{nombre}" WITH (FORCE)'))
+    motor.dispose()
+
+
 @pytest.fixture
 def session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> object:
-    url = f"sqlite:///{(tmp_path / 'pausa.db').as_posix()}"
+    externa = os.environ.get("TEST_DATABASE_URL", "")
+    nombre = ""
+    if externa.startswith("postgres"):
+        nombre, url = _base_pg(externa)
+    else:
+        url = f"sqlite:///{(tmp_path / 'pausa.db').as_posix()}"
     monkeypatch.setenv("DATABASE_URL", url)
     reset_settings()
     reset_engine()
     create_all()
-    with session_scope() as current:
-        yield current
-    reset_engine()
-    reset_settings()
+    try:
+        with session_scope() as current:
+            yield current
+    finally:
+        reset_engine()
+        reset_settings()
+        if nombre:
+            _borrar_pg(externa, nombre)
 
 
 def _lead(session: Session, email: str, place: str, business: str) -> Lead:
@@ -391,5 +420,255 @@ def test_el_crudo_se_borra_al_resolver_y_a_los_90_dias(session: Session) -> None
         now=_AHORA,
     )
     quien = _lead(session, "borra@estudio.cl", "place-borra", "Borra")
+    reciente.excerpt = "extracto"
+    reciente.note = "nota privada"
+    correo = reciente.email_hash
+    apertura = reciente.opened_at
     erase_personal_data(session, quien)
     assert reciente.raw_text == ""
+    assert reciente.excerpt == ""
+    assert reciente.note == ""
+    assert reciente.status == "abierta"
+    assert reciente.email_hash == correo
+    assert reciente.opened_at == apertura
+    assert is_suppressed(session, quien) is True
+
+
+def _saliente(session: Session, lead: Lead, message_id: str) -> None:
+    session.add(
+        Message(
+            lead_id=lead.id,
+            thread_id=lead.id,
+            direction="out",
+            channel="email_outreach",
+            status="sent",
+            body_text="hola",
+            provider_message_id=message_id,
+        )
+    )
+    session.flush()
+
+
+def _ficha(email: str) -> object:
+    return type("Ficha", (), {"contact_email": email, "place_id": ""})()
+
+
+def test_baja_desde_otro_correo_del_hilo(session: Session) -> None:
+    from db.normalize import contact_hash
+
+    lead = _lead(session, "contacto@estudio-b12.cl", "place-b12", "Estudio B12")
+    lead.website_url = "https://estudio-b12.cl"
+    _saliente(session, lead, "<Sale@estudio.cl>")
+    apply_inbound(
+        _ctx(session),
+        [
+            InboundMail(
+                from_email="otro@gmail.com",
+                body="por favor baja",
+                intent="otro",
+                in_reply_to="sale@estudio.cl",
+            )
+        ],
+    )
+    assert is_suppressed(session, lead) is True
+    assert is_suppressed(session, _ficha("otro@gmail.com")) is True
+    ajeno = contact_hash("email", "otro@gmail.com")
+    correo = session.scalar(select(Suppression).where(Suppression.value_hash == ajeno))
+    assert correo is not None and correo.origen == "worker" and correo.kind == "email"
+    dominio = session.scalar(select(Suppression).where(Suppression.kind == "domain"))
+    assert dominio is not None
+    assert dominio.value_hash == contact_hash("domain", "estudio-b12.cl")
+    assert (
+        session.scalar(
+            select(Suppression).where(
+                Suppression.kind == "domain",
+                Suppression.value_hash == contact_hash("domain", "gmail.com"),
+            )
+        )
+        is None
+    )
+
+
+def test_references_de_otro_caso_tambien_cierra(session: Session) -> None:
+    lead = _lead(session, "contacto@estudio-ref.cl", "place-ref", "Estudio Ref")
+    _saliente(session, lead, "<Sale@estudio.cl>")
+    apply_inbound(
+        _ctx(session),
+        [
+            InboundMail(
+                from_email="otro@gmail.com",
+                body="por favor baja",
+                intent="otro",
+                references=" <noise@x> <SALE@estudio.cl> ",
+            )
+        ],
+    )
+    assert is_suppressed(session, lead) is True
+    assert is_suppressed(session, _ficha("otro@gmail.com")) is True
+
+
+def test_ambigua_pausa_el_lead_y_la_direccion_nueva(session: Session) -> None:
+    lead = _lead(session, "contacto@estudio-amb.cl", "place-amb", "Estudio Amb")
+    _saliente(session, lead, "<sale@estudio.cl>")
+    apply_inbound(
+        _ctx(session),
+        [
+            InboundMail(
+                from_email="otro@gmail.com",
+                body="ok, lo veo",
+                intent="otro",
+                in_reply_to="<sale@estudio.cl>",
+            )
+        ],
+    )
+    assert session.scalars(select(Suppression)).all() == []
+    assert is_suppressed(session, lead) is True
+    assert is_suppressed(session, _ficha("otro@gmail.com")) is True
+    pausas = list(session.scalars(select(SendPause)))
+    assert len(pausas) == 2
+    assert any(fila.lead_id == lead.id and fila.status == "abierta" for fila in pausas)
+    assert any(fila.lead_id is None and fila.status == "abierta" for fila in pausas)
+
+
+def test_sin_calce_queda_en_revision(session: Session) -> None:
+    lead = _lead(session, "contacto@estudio-no.cl", "place-no", "Estudio No")
+    _saliente(session, lead, "<sale@estudio.cl>")
+    apply_inbound(
+        _ctx(session),
+        [
+            InboundMail(
+                from_email="otro@gmail.com",
+                body="por favor baja",
+                intent="opt_out",
+                in_reply_to="<no-es-nuestro@x>",
+            )
+        ],
+    )
+    assert is_suppressed(session, lead) is False
+    assert session.scalars(select(Suppression)).all() == []
+    pausa = session.scalar(select(SendPause))
+    assert pausa is not None
+    assert pausa.lead_id is None
+    assert pausa.status == "abierta"
+    assert pausa.due_at.astimezone(_SANTIAGO).date() == date(2026, 3, 4)
+    pausa.due_at = _AHORA
+    assert vencer(session, _AHORA) == 0
+
+
+def test_from_de_cabecera_no_entra_al_reenvio(session: Session) -> None:
+    tercero = _lead(session, "tercero@otro.cl", "place-tercero", "Tercero")
+    crudo = (
+        "From: \r\nTo: inbox@example.com\r\nMIME-Version: 1.0\r\n"
+        "Content-Type: multipart/mixed; boundary=abc\r\n\r\n"
+        "--abc\r\nContent-Type: text/plain\r\n\r\ngracias\r\n"
+        "--abc\r\nContent-Type: message/rfc822\r\n\r\n"
+        "From: Tercero <tercero@otro.cl>\r\nSubject: baja\r\n\r\n"
+        "por favor baja\r\n--abc--\r\n"
+    )
+    apply_inbound(
+        _ctx(session),
+        [InboundMail(from_email="", body="gracias", intent="otro", raw=crudo, uid="3")],
+    )
+    assert is_suppressed(session, tercero) is False
+    pausa = session.scalar(select(SendPause))
+    assert pausa is not None and pausa.email_hash is None
+
+
+def test_linea_corrupta_pasa_el_crudo_y_queda_en_revision(
+    session: Session, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from integrations.email.inbound import parse_rfc822
+    from worker.defaults import _InboundBridge
+
+    carla = _lead(session, "carla@estudio.cl", "place-carla", "Carla")
+    parsed = parse_rfc822(
+        b"XXX corrupto\r\nFrom: Carla <carla@estudio.cl>\r\nSubject: re\r\n\r\npor favor baja\r\n"
+    )
+    assert "@" not in parsed.from_addr
+    assert "From: Carla" in parsed.raw_text
+
+    class _Poller:
+        def poll(self) -> list[object]:
+            return [parsed]
+
+    mails = _InboundBridge(_Poller()).poll()
+    assert len(mails) == 1
+    assert "From: Carla" in mails[0].raw
+    caplog.set_level(logging.ERROR, logger="worker")
+    apply_inbound(_ctx(session), mails)
+    assert is_suppressed(session, carla) is False
+    pausa = session.scalar(select(SendPause))
+    assert pausa is not None and pausa.email_hash is None and pausa.lead_id is None
+    assert "sin remitente" in caplog.text
+
+
+def test_puente_no_descarta_un_remitente_sin_arroba(session: Session) -> None:
+    from integrations.email.base import InboundMail as Parsed
+    from worker.defaults import _InboundBridge
+
+    carla = _lead(session, "carla-puente@estudio.cl", "place-puente", "Carla Puente")
+    crudo = "From: Carla <carla-puente@estudio.cl>\r\nSubject: re\r\n\r\npor favor baja\r\n"
+
+    class _Poller:
+        def poll(self) -> list[Parsed]:
+            return [
+                Parsed(
+                    message_id="<in@x>",
+                    from_addr="binario",
+                    to_addr="inbox@example.com",
+                    subject="re",
+                    text="por favor baja",
+                    uid="15",
+                    raw_text=crudo,
+                )
+            ]
+
+    mails = _InboundBridge(_Poller()).poll()
+    assert len(mails) == 1
+    assert mails[0].from_email == ""
+    assert "carla-puente@estudio.cl" in mails[0].raw
+    apply_inbound(_ctx(session), mails)
+    assert is_suppressed(session, carla) is True
+    assert session.scalar(select(Suppression).where(Suppression.kind == "email")) is not None
+
+
+def test_una_pausa_mala_no_frena_el_vencimiento(
+    session: Session, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from worker.sending import job_pause_expiry
+
+    buena = _lead(session, "buena@estudio.cl", "place-buena", "Buena")
+    fila = abrir(
+        session,
+        email="buena@estudio.cl",
+        place_id="place-buena",
+        raw="baja",
+        now=_AHORA,
+        lead_id=buena.id,
+    )
+    fila.due_at = _AHORA
+    mala = abrir(
+        session,
+        email="mala@estudio.cl",
+        place_id="place-mala",
+        raw="baja",
+        now=_AHORA,
+        lead_id="no-existe",
+    )
+    mala.due_at = _AHORA
+    caplog.set_level(logging.ERROR, logger="worker")
+    assert job_pause_expiry(_ctx(session)) == 1
+    assert fila.status == "baja"
+    assert mala.status == "abierta"
+    assert "vencer pausa" in caplog.text
+    assert "ValueError" in caplog.text
+
+
+def test_el_fixture_usa_postgres_si_esta_definido(session: Session) -> None:
+    if not os.environ.get("TEST_DATABASE_URL", "").startswith("postgres"):
+        pytest.skip("sin TEST_DATABASE_URL")
+    assert session.get_bind().dialect.name == "postgresql"

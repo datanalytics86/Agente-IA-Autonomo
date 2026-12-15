@@ -260,12 +260,12 @@ def pause_lift(id: str, payload: PauseLiftIn, session: Db, user: AuthUser) -> di
 
 
 @router.post("/api/compliance/pauses/{id}/baja")
-def pause_baja(id: str, payload: PauseBajaIn, session: Db) -> dict[str, str]:
+def pause_baja(id: str, payload: PauseBajaIn, session: Db, user: AuthUser) -> dict[str, str]:
     from api.errors import ApiError
     from core.pausa import convertir
 
     try:
-        fila = convertir(session, id, payload.lead_id)
+        fila = convertir(session, id, payload.lead_id, actor=user.email)
     except ValueError as exc:
         raise ApiError(422, "validation_error", str(exc)) from exc
     return {"id": fila.id, "status": fila.status}

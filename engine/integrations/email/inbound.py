@@ -120,12 +120,13 @@ def parse_rfc822(raw: bytes) -> InboundMail:
             text = ""
     limpio = text.strip()
     ilegible = fallo or not limpio
+    from_addr = str(message["From"] or "")
     crudo = ""
-    if ilegible:
+    if ilegible or "@" not in from_addr:
         crudo = raw.decode("latin-1", errors="replace")[:4000]
     return InboundMail(
         message_id=str(message["Message-ID"] or ""),
-        from_addr=str(message["From"] or ""),
+        from_addr=from_addr,
         to_addr=str(message["To"] or ""),
         subject=str(message["Subject"] or ""),
         text=limpio,

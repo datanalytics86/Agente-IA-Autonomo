@@ -6,7 +6,7 @@ import hashlib
 import logging
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import DisconnectionError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -328,14 +328,27 @@ def apply_inbound(ctx: JobContext, mails: list[InboundMail]) -> int:
     handled = 0
     for mail in mails:
         mail = _sin_nulos(mail)
+        if "@" not in (mail.from_email or ""):
+            hallado = _from_de_cabecera(mail.raw or "")
+            if hallado:
+                from dataclasses import replace
+
+                mail = replace(mail, from_email=hallado)
+        nuevo = (mail.from_email or "").strip()
+        if "@" not in nuevo:
+            nuevo = ""
         try:
             with ctx.session.begin_nested():
-                if mail.ilegible or not (mail.from_email or "").strip():
-                    _pausar_correo(ctx, mail)
+                if mail.ilegible or not nuevo:
+                    _revisar_sin_correo_claro(ctx, mail, nuevo)
                     handled += 1
                     continue
-                if _aplicar_correo(ctx, mail):
-                    handled += 1
+                if _leads_por_correo(ctx.session, nuevo):
+                    if _aplicar_correo(ctx, mail):
+                        handled += 1
+                    continue
+                _respuesta_ajena(ctx, mail, nuevo)
+                handled += 1
         except (OperationalError, DisconnectionError) as exc:
             logger.error(
                 "inbound transitorio uid=%s error=%s",
@@ -362,33 +375,81 @@ def apply_inbound(ctx: JobContext, mails: list[InboundMail]) -> int:
     return handled
 
 
-def _pausar_correo(ctx: JobContext, mail: InboundMail) -> None:
+def _crudo(mail: InboundMail) -> str:
+    return (mail.raw or mail.body or "")[:4000]
+
+
+def _pausar_en(
+    ctx: JobContext,
+    *,
+    email: str,
+    place_id: str,
+    lead_id: str | None,
+    mail: InboundMail,
+) -> None:
     from core.pausa import abrir
 
-    crudo = (mail.raw or mail.body or "")[:4000]
-    email = _remitente(mail)
-    leads = _leads_por_correo(ctx.session, email)
-    if not leads:
+    abrir(
+        ctx.session,
+        email=email,
+        place_id=place_id,
+        raw=_crudo(mail),
+        now=ctx.clock.now(),
+        lead_id=lead_id,
+    )
+
+
+def _pausa_lead_y_direccion(ctx: JobContext, mail: InboundMail, lead: Lead, nuevo: str) -> None:
+    _pausar_en(
+        ctx,
+        email=lead.contact_email or "",
+        place_id=lead.place_id or "",
+        lead_id=lead.id,
+        mail=mail,
+    )
+    propio = (lead.contact_email or "").strip().lower()
+    if nuevo and nuevo.lower() != propio:
+        _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail)
+
+
+def _revisar_sin_correo_claro(ctx: JobContext, mail: InboundMail, nuevo: str) -> None:
+    encontrados = _leads_por_correo(ctx.session, nuevo) if nuevo else []
+    if not encontrados:
         asociado = _lead_por_respuesta(ctx.session, mail)
-        if asociado is not None:
-            leads = [asociado]
-            email = asociado.contact_email or email
-    if leads:
-        for lead in leads:
-            abrir(
-                ctx.session,
-                email=email or lead.contact_email or "",
-                place_id=lead.place_id or "",
-                raw=crudo,
-                now=ctx.clock.now(),
-                lead_id=lead.id,
-            )
+        encontrados = [asociado] if asociado is not None else []
+    if encontrados:
+        for lead in encontrados:
+            _pausa_lead_y_direccion(ctx, mail, lead, nuevo)
         return
-    if email:
-        abrir(ctx.session, email=email, place_id="", raw=crudo, now=ctx.clock.now())
+    if not nuevo:
+        logger.error("inbound sin remitente uid=%s", (mail.uid or "")[:64])
+    _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail)
+
+
+def _es_baja_clara(mail: InboundMail) -> bool:
+    if mail.ilegible:
+        return False
+    return is_opt_out(mail.body) or mail.intent == "opt_out"
+
+
+def _respuesta_ajena(ctx: JobContext, mail: InboundMail, nuevo: str) -> None:
+    """Otro correo que contesta un saliente nuestro. Si no calza, queda en revisión."""
+    lead = _lead_por_respuesta(ctx.session, mail)
+    if lead is None:
+        _pausar_en(ctx, email=nuevo, place_id="", lead_id=None, mail=mail)
         return
-    logger.error("inbound sin remitente uid=%s", (mail.uid or "")[:64])
-    abrir(ctx.session, email="", place_id="", raw=crudo, now=ctx.clock.now())
+    if _es_baja_clara(mail):
+        _aplicar_un_correo(ctx, mail, lead, extra_email=nuevo)
+        return
+    _pausa_lead_y_direccion(ctx, mail, lead, nuevo)
+
+
+def _pausar_correo(ctx: JobContext, mail: InboundMail) -> None:
+    """Respaldo cuando aplicar el correo falla: pausa, no se pierde el UID."""
+    nuevo = (mail.from_email or "").strip()
+    if "@" not in nuevo:
+        nuevo = _from_de_cabecera(mail.raw or "")
+    _revisar_sin_correo_claro(ctx, mail, nuevo if "@" in nuevo else "")
 
 
 def _ya_llegó(session: Session, mail: InboundMail, lead: Lead, now: datetime) -> bool:
@@ -422,7 +483,13 @@ def _aplicar_correo(ctx: JobContext, mail: InboundMail) -> bool:
     return nuevo
 
 
-def _aplicar_un_correo(ctx: JobContext, mail: InboundMail, lead: Lead) -> bool:
+def _aplicar_un_correo(
+    ctx: JobContext,
+    mail: InboundMail,
+    lead: Lead,
+    *,
+    extra_email: str = "",
+) -> bool:
     if lead is None:
         return False
     injected = mail.intent == "prompt_injection" or looks_like_injection(mail.body)
@@ -445,7 +512,7 @@ def _aplicar_un_correo(ctx: JobContext, mail: InboundMail, lead: Lead) -> bool:
         )
     )
     if optout:
-        _suppress(ctx, lead, mail.body)
+        _suppress(ctx, lead, mail.body, extra_email=extra_email)
         if _can_go(lead.status, "opt_out"):
             transition(ctx.session, lead, "opt_out", actor="sistema", reason="opt-out")
         return True
@@ -476,8 +543,15 @@ def _aplicar_un_correo(ctx: JobContext, mail: InboundMail, lead: Lead) -> bool:
     return True
 
 
-def _suppress(ctx: JobContext, lead: Lead, body: str) -> None:
-    rows = record_opt_out(ctx.session, lead, channel="email", reason="opt-out", text=body)
+def _suppress(ctx: JobContext, lead: Lead, body: str, *, extra_email: str = "") -> None:
+    rows = record_opt_out(
+        ctx.session,
+        lead,
+        channel="email",
+        reason="opt-out",
+        text=body,
+        extra_email=extra_email or None,
+    )
     moment = ctx.clock.now()
     for row in rows:
         if (row.count or 1) <= 1:
@@ -494,30 +568,50 @@ def _suppress(ctx: JobContext, lead: Lead, body: str) -> None:
     )
 
 
-def _remitente(mail: InboundMail) -> str:
+def _direccion(valor: str) -> str:
+    texto = (valor or "").strip()
+    if "<" in texto and ">" in texto:
+        texto = texto.split("<", 1)[1].split(">", 1)[0].strip()
+    if "@" not in texto or any(char.isspace() for char in texto):
+        return ""
+    return texto
+
+
+def _from_de_cabecera(crudo: str) -> str:
+    """From del mensaje de primer nivel. No entra a message/rfc822 ni al cuerpo."""
+    from email import message_from_string
+    from email.policy import default as policy
+
+    if not (crudo or "").strip():
+        return ""
+    mensaje = message_from_string(crudo, policy=policy)
+    return _direccion(str(mensaje.get("From") or ""))
+
+
+def _claves_de_mensaje(texto: str) -> set[str]:
     import re
 
-    directo = (mail.from_email or "").strip()
-    if "@" in directo:
-        return directo
-    hallado = re.search(r"(?im)^from:\s*(?:.*<)?([^\s<>]+@[^\s<>]+)", mail.raw or "")
-    return hallado.group(1).strip() if hallado else ""
-
-
-def _referencias(mail: InboundMail) -> list[str]:
-    import re
-
-    texto = " ".join((mail.in_reply_to or "", getattr(mail, "references", "") or ""))
-    return re.findall(r"<[^>]+>", texto)
+    claves: set[str] = set()
+    for token in re.findall(r"<([^<>]+)>", texto):
+        bare = token.strip().lower()
+        if "@" in bare and not any(char.isspace() for char in bare):
+            claves.add(bare)
+    for token in texto.replace(",", " ").split():
+        bare = token.strip("<>;,").lower()
+        if "@" in bare and not any(char.isspace() for char in bare):
+            claves.add(bare)
+    return claves
 
 
 def _lead_por_respuesta(session: Session, mail: InboundMail) -> Lead | None:
-    ids = _referencias(mail)
-    if not ids:
+    texto = " ".join((mail.in_reply_to or "", mail.references or ""))
+    bare = _claves_de_mensaje(texto)
+    if not bare:
         return None
+    variantes = list(bare | {f"<{item}>" for item in bare})
     stmt = select(Message).where(
         Message.direction == "out",
-        Message.provider_message_id.in_(ids),
+        func.lower(Message.provider_message_id).in_(variantes),
     )
     fila = session.scalars(stmt).first()
     if fila is None:
@@ -539,14 +633,22 @@ def _lead_by_email(session: Session, email: str) -> Lead | None:
 
 
 def job_pause_expiry(ctx: JobContext) -> int:
-    from core.pausa import vencer
+    from core.pausa import ids_vencidas, vencer_una
 
-    try:
-        with ctx.session.begin_nested():
-            return vencer(ctx.session, ctx.clock.now())
-    except Exception as exc:
-        logger.error("vencer pausas error=%s", type(exc).__name__)
-        return 0
+    hechas = 0
+    ahora = ctx.clock.now()
+    for row_id in ids_vencidas(ctx.session, ahora):
+        try:
+            with ctx.session.begin_nested():
+                if vencer_una(ctx.session, row_id, ahora):
+                    hechas += 1
+        except Exception as exc:
+            logger.error(
+                "vencer pausa id=%s error=%s",
+                (row_id or "")[:64],
+                type(exc).__name__,
+            )
+    return hechas
 
 
 def job_inbound(ctx: JobContext) -> int:
