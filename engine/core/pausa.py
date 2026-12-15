@@ -54,8 +54,10 @@ def abrir(
     raw: str,
     now: datetime | None = None,
     lead_id: str | None = None,
-) -> SendPause:
-    """Guarda el crudo para revisión. Un duplicado suma y no pisa el texto."""
+    group_id: str | None = None,
+    crear: bool = True,
+) -> SendPause | None:
+    """Guarda el crudo para revisión. Un duplicado abierto suma y no pisa el texto."""
     momento = now or utcnow()
     email_hash = contact_hash("email", email) if email.strip() else None
     place_hash = contact_hash("lead", place_id) if place_id.strip() else None
@@ -75,12 +77,15 @@ def abrir(
         previa.count = int(previa.count or 1) + 1
         previa.last_at = momento
         return previa
+    if not crear:
+        return None
     fila = SendPause(
         id=new_id(),
         email_hash=email_hash,
         place_hash=place_hash,
         raw_text=sanear(raw)[:4000],
         lead_id=lead_id,
+        group_id=group_id,
         opened_at=momento,
         due_at=sumar_habiles(momento, 2),
         status="abierta",
@@ -123,6 +128,7 @@ def levantar(
     *,
     actor: str,
     now: datetime | None = None,
+    grupo: bool = False,
 ) -> SendPause:
     texto = (note or "").strip()
     if not texto:
@@ -133,11 +139,21 @@ def levantar(
     momento = now or utcnow()
     if fila.due_at <= momento:
         raise ValueError("la pausa está vencida")
-    fila.status = "levantada"
-    fila.note = texto
-    fila.actor_email = actor
-    fila.raw_text = ""
-    fila.last_at = momento
+    filas = [fila]
+    if grupo and fila.group_id:
+        stmt = select(SendPause).where(
+            SendPause.group_id == fila.group_id,
+            SendPause.status == "abierta",
+        )
+        filas = list(session.scalars(stmt).all())
+    for item in filas:
+        if item.due_at <= momento:
+            continue
+        item.status = "levantada"
+        item.note = texto
+        item.actor_email = actor
+        item.raw_text = ""
+        item.last_at = momento
     session.flush()
     return fila
 
@@ -174,6 +190,41 @@ def purgar_crudo(session: Session, now: datetime, *, dias: int = 90) -> int:
     if n:
         session.flush()
     return n
+
+
+def baja_abierta_por_borrado(session: Session, lead: object) -> None:
+    """Una pausa abierta del titular se cierra como baja antes de anonimizar."""
+    from core.suppression import record_opt_out
+    from db.models import Lead
+
+    if not isinstance(lead, Lead):
+        return
+    filas = _pausas_abiertas_del_titular(session, lead)
+    if not filas:
+        return
+    record_opt_out(session, lead, channel="revision", reason="borrar_datos", text="")
+    for fila in filas:
+        if _es_ajena(fila, lead) and fila.email_hash:
+            _suprimir_hash(session, fila.email_hash, reason="borrar_datos")
+        _cerrar_fila(fila, fila.raw_text or "")
+    session.flush()
+
+
+def _pausas_abiertas_del_titular(session: Session, lead: object) -> list[SendPause]:
+    correo = str(getattr(lead, "contact_email", None) or "").strip()
+    lugar = str(getattr(lead, "place_id", None) or "").strip()
+    lead_id = str(getattr(lead, "id", None) or "").strip()
+    claves = []
+    if correo:
+        claves.append(SendPause.email_hash == contact_hash("email", correo))
+    if lugar:
+        claves.append(SendPause.place_hash == contact_hash("lead", lugar))
+    if lead_id:
+        claves.append(SendPause.lead_id == lead_id)
+    if not claves:
+        return []
+    stmt = select(SendPause).where(SendPause.status == "abierta", or_(*claves))
+    return list(session.scalars(stmt).all())
 
 
 def borrar_crudo_de_lead(session: Session, lead: object) -> None:
@@ -242,7 +293,9 @@ def _cerrar_fila(fila: SendPause, texto: str) -> None:
     fila.last_at = utcnow()
 
 
-def _suprimir_hash(session: Session, value_hash: str) -> None:
+def _suprimir_hash(
+    session: Session, value_hash: str, *, reason: str = "vencimiento_revision"
+) -> None:
     from db.models import Suppression
 
     stmt = select(Suppression).where(
@@ -255,7 +308,7 @@ def _suprimir_hash(session: Session, value_hash: str) -> None:
             Suppression(
                 kind="email",
                 value_hash=value_hash,
-                reason="vencimiento_revision",
+                reason=reason,
                 source="revision",
                 origen="worker",
                 count=1,

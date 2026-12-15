@@ -337,6 +337,7 @@ class SuppressionCorrectionIn(BaseModel):
 
 class PauseLiftIn(BaseModel):
     note: str = ""
+    grupo: bool = False
 
 
 class PauseBajaIn(BaseModel):

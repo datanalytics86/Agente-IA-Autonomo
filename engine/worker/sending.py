@@ -366,6 +366,9 @@ def apply_inbound(ctx: JobContext, mails: list[InboundMail]) -> int:
                 (mail.uid or "")[:64],
                 type(exc).__name__,
             )
+            if nuevo and _es_propio(nuevo):
+                _excluir_ack(ctx, mail.uid)
+                continue
             try:
                 with ctx.session.begin_nested():
                     _pausar_correo(ctx, mail)
@@ -390,6 +393,8 @@ def _pausar_en(
     place_id: str,
     lead_id: str | None,
     mail: InboundMail,
+    group_id: str | None = None,
+    crear: bool = True,
 ) -> None:
     from core.pausa import abrir
 
@@ -400,20 +405,42 @@ def _pausar_en(
         raw=_crudo(mail),
         now=ctx.clock.now(),
         lead_id=lead_id,
+        group_id=group_id,
+        crear=crear,
     )
 
 
-def _pausa_lead_y_direccion(ctx: JobContext, mail: InboundMail, lead: Lead, nuevo: str) -> None:
+def _pausa_lead_y_direccion(
+    ctx: JobContext,
+    mail: InboundMail,
+    lead: Lead,
+    nuevo: str,
+    *,
+    crear: bool = True,
+) -> None:
+    from db.models import new_id
+
+    grupo = new_id() if crear else None
     _pausar_en(
         ctx,
         email=lead.contact_email or "",
         place_id=lead.place_id or "",
         lead_id=lead.id,
         mail=mail,
+        group_id=grupo,
+        crear=crear,
     )
     propio = (lead.contact_email or "").strip().lower()
     if nuevo and nuevo.lower() != propio:
-        _pausar_en(ctx, email=nuevo, place_id="", lead_id=lead.id, mail=mail)
+        _pausar_en(
+            ctx,
+            email=nuevo,
+            place_id="",
+            lead_id=lead.id,
+            mail=mail,
+            group_id=grupo,
+            crear=crear,
+        )
 
 
 def _revisar_sin_correo_claro(ctx: JobContext, mail: InboundMail, nuevo: str) -> None:
@@ -454,8 +481,10 @@ def _respuesta_ajena(ctx: JobContext, mail: InboundMail, nuevo: str) -> None:
         return
     ahora = ctx.clock.now()
     for lead in leads:
-        if not _ya_llegó(ctx.session, mail, lead, ahora):
-            _anotar_llegada(ctx, mail, lead)
+        if _ya_llegó(ctx.session, mail, lead, ahora):
+            _pausa_lead_y_direccion(ctx, mail, lead, nuevo, crear=False)
+            continue
+        _anotar_llegada(ctx, mail, lead)
         _pausa_lead_y_direccion(ctx, mail, lead, nuevo)
 
 
@@ -648,41 +677,71 @@ def _leads_por_respuesta(session: Session, mail: InboundMail) -> list[Lead]:
 
 
 def _es_propio(email: str) -> bool:
+    """Dirección de envío o su dominio. Un host compartido solo calza exacto.
+
+    El correo de un lead no cuenta: solo la config de outreach.
+    """
     from core.config import get_settings
+    from core.suppression import is_shared_host
 
     ajustes = get_settings()
+    actual = email.strip().lower()
+    if "@" not in actual:
+        return False
     propios: list[str] = []
     for crudo in (ajustes.outreach_from, ajustes.outreach_imap_user):
         direccion = _direccion(str(crudo or ""))
         if direccion:
             propios.append(direccion.lower())
-    if not propios:
-        return False
-    actual = email.strip().lower()
     if actual in propios:
         return True
-    dominios = {item.split("@", 1)[1] for item in propios if "@" in item}
-    return "@" in actual and actual.split("@", 1)[1] in dominios
+    origen = _direccion(str(ajustes.outreach_from or ""))
+    if "@" not in origen:
+        return False
+    dominio = origen.split("@", 1)[1]
+    if is_shared_host(dominio):
+        return False
+    host = actual.split("@", 1)[1]
+    return host == dominio or host.endswith("." + dominio)
 
 
 def _registro_propio(ctx: JobContext, mail: InboundMail) -> None:
-    """Rastro mínimo: fecha, hash y motivo. Sin cuerpo ni pausa."""
-    from core.pausa import abrir
+    """Cerrado al nacer. Fecha, remitente, Message-ID y clasificación. Sin cuerpo."""
+    from db.models import SendPause, new_id
 
-    token = (mail.message_id or "").strip()
-    if not token:
-        token = "|".join(
-            (
-                (mail.sent_on or "").strip(),
-                (mail.subject or "").strip(),
-            )
-        )
-    digest = hashlib.sha256(token.encode()).hexdigest()
+    clave = (mail.message_id or "").strip()
+    if not clave:
+        clave = hashlib.sha256(
+            "|".join(((mail.sent_on or "").strip(), (mail.subject or "").strip())).encode()
+        ).hexdigest()
     logger.error("inbound direccion propia uid=%s", (mail.uid or "")[:64])
-    fila = abrir(ctx.session, email="", place_id="", raw="", now=ctx.clock.now())
-    fila.raw_text = ""
-    fila.note = "direccion_propia"
-    fila.excerpt = digest
+    ahora = ctx.clock.now()
+    previa = ctx.session.scalar(
+        select(SendPause).where(
+            SendPause.status == "cerrado_interno",
+            SendPause.note == "interno",
+            SendPause.excerpt == clave,
+        )
+    )
+    if previa is not None:
+        previa.count = int(previa.count or 1) + 1
+        previa.last_at = ahora
+        ctx.session.flush()
+        return
+    ctx.session.add(
+        SendPause(
+            id=new_id(),
+            raw_text="",
+            opened_at=ahora,
+            due_at=ahora,
+            status="cerrado_interno",
+            note="interno",
+            excerpt=clave,
+            actor_email=(mail.from_email or "").strip().lower(),
+            count=1,
+            last_at=ahora,
+        )
+    )
     ctx.session.flush()
 
 

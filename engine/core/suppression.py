@@ -705,7 +705,13 @@ def _unlink_artifact(stored: str) -> None:
 
 
 def erase_personal_data(session: Session, lead: Lead) -> None:
-    """Borra el detalle personal. La fila de supresión, por hash, queda."""
+    """Borra el detalle personal. La fila de supresión, por hash, queda.
+
+    Si hay una pausa abierta, primero la cierra como baja. Misma transacción.
+    """
+    from core.pausa import baja_abierta_por_borrado
+
+    baja_abierta_por_borrado(session, lead)
     email = normalize_email(lead.contact_email or "")
     if email:
         digest = contact_hash("email", email)

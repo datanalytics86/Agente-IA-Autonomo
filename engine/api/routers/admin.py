@@ -253,7 +253,7 @@ def pause_lift(id: str, payload: PauseLiftIn, session: Db, user: AuthUser) -> di
     from core.pausa import levantar
 
     try:
-        fila = levantar(session, id, payload.note, actor=user.email)
+        fila = levantar(session, id, payload.note, actor=user.email, grupo=payload.grupo)
     except ValueError as exc:
         raise ApiError(422, "validation_error", str(exc)) from exc
     return {"id": fila.id, "status": fila.status}

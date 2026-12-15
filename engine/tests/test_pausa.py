@@ -428,7 +428,7 @@ def test_el_crudo_se_borra_al_resolver_y_a_los_90_dias(session: Session) -> None
     assert reciente.raw_text == ""
     assert reciente.excerpt == ""
     assert reciente.note == ""
-    assert reciente.status == "abierta"
+    assert reciente.status == "baja"
     assert reciente.email_hash == correo
     assert reciente.opened_at == apertura
     assert is_suppressed(session, quien) is True
@@ -684,9 +684,11 @@ def test_puente_no_descarta_un_remitente_sin_arroba(session: Session) -> None:
 
 
 def test_una_pausa_mala_no_frena_el_vencimiento(
-    session: Session, monkeypatch: pytest.MonkeyPatch
+    session: Session, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Un INSERT inválido en una pausa no revierte a la otra. Solo Postgres."""
+    import logging
+
     from sqlalchemy.exc import InternalError, PendingRollbackError
 
     from core import pausa as pausa_mod
@@ -728,6 +730,7 @@ def test_una_pausa_mala_no_frena_el_vencimiento(
         real(sesion, row, lead_id)
 
     monkeypatch.setattr(pausa_mod, "_a_baja", _a_baja)
+    caplog.set_level(logging.ERROR, logger="worker")
     buena_id, mala_id = fila.id, mala.id
     session.commit()
     job_pause_expiry(_ctx(session))
@@ -745,6 +748,8 @@ def test_una_pausa_mala_no_frena_el_vencimiento(
         buena_status, mala_status = estados()
     assert buena_status == "baja"
     assert mala_status == "abierta"
+    assert "vencer pausa" in caplog.text
+    assert "IntegrityError" in caplog.text
 
 
 def test_el_fixture_usa_postgres_si_esta_definido(session: Session) -> None:
@@ -779,7 +784,7 @@ def test_borrar_al_titular_vacia_la_pausa_de_la_direccion_nueva(session: Session
     assert ajena.raw_text == ""
     assert ajena.excerpt == ""
     assert ajena.note == ""
-    assert ajena.status == "abierta"
+    assert ajena.status == "baja"
     assert ajena.lead_id == lead.id
 
 
@@ -885,7 +890,6 @@ def test_baja_sin_lead_por_el_endpoint(session: Session) -> None:
 def test_direccion_propia_no_pausa_ni_guarda_el_cuerpo(
     session: Session, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    import hashlib
     import logging
 
     from core.config import get_settings
@@ -913,18 +917,36 @@ def test_direccion_propia_no_pausa_ni_guarda_el_cuerpo(
     assert session.scalars(select(Suppression)).all() == []
     pausa = session.scalar(select(SendPause))
     assert pausa is not None
+    assert pausa.status == "cerrado_interno"
     assert pausa.email_hash is None
     assert pausa.place_hash is None
     assert pausa.lead_id is None
     assert pausa.raw_text == ""
-    assert pausa.note == "direccion_propia"
-    esperado = hashlib.sha256(b"<propio@estudio-propio.cl>").hexdigest()
-    assert pausa.excerpt == esperado
+    assert pausa.note == "interno"
+    assert pausa.excerpt == "<propio@estudio-propio.cl>"
+    assert pausa.actor_email == "colega@estudio-propio.cl"
     assert "SECRETO-PROPIO" not in caplog.text
+    assert "SECRETO-PROPIO" not in (pausa.raw_text or "")
+    assert "SECRETO-PROPIO" not in (pausa.note or "")
+    assert "SECRETO-PROPIO" not in (pausa.excerpt or "")
     assert "direccion propia" in caplog.text
-    assert "colega@estudio-propio.cl" not in (pausa.raw_text or "")
-    assert "colega@estudio-propio.cl" not in (pausa.note or "")
-    assert "colega@estudio-propio.cl" not in (pausa.excerpt or "")
+    pausa.due_at = _AHORA
+    assert vencer(session, _AHORA) == 0
+    assert pausa.status == "cerrado_interno"
+    apply_inbound(
+        _ctx(session),
+        [
+            InboundMail(
+                from_email="colega@estudio-propio.cl",
+                body="otro secreto",
+                intent="opt_out",
+                message_id="<propio@estudio-propio.cl>",
+                uid="78",
+            )
+        ],
+    )
+    assert len(session.scalars(select(SendPause)).all()) == 1
+    assert pausa.count == 2
 
 
 def test_direccion_propia_sin_registro_no_se_marca(
@@ -945,9 +967,9 @@ def test_direccion_propia_sin_registro_no_se_marca(
     ctx.ports.inbound = _Puerto()  # type: ignore[assignment]
 
     def rompe(*_args: object, **_kwargs: object) -> object:
-        raise OperationalError("lock", {}, Exception("lock"))
+        raise RuntimeError("disco")
 
-    monkeypatch.setattr("core.pausa.abrir", rompe)
+    monkeypatch.setattr("worker.sending._registro_propio", rompe)
     apply_inbound(
         ctx,
         [
@@ -961,3 +983,278 @@ def test_direccion_propia_sin_registro_no_se_marca(
     )
     assert excluidos == ["88"]
     assert session.scalars(select(SendPause)).all() == []
+
+
+def test_el_grupo_se_levanta_junto_y_tambien_por_separado(session: Session) -> None:
+    from core.pausa import convertir, levantar
+
+    lead = _lead(session, "contacto@estudio-grupo.cl", "place-grupo", "Grupo")
+    lead.website_url = "https://estudio-grupo.cl"
+    _saliente(session, lead, "<sale-grupo@estudio.cl>")
+    apply_inbound(
+        _ctx(session),
+        [
+            InboundMail(
+                from_email="nuevo@gmail.com",
+                body="por favor baja",
+                intent="opt_out",
+                in_reply_to="<sale-grupo@estudio.cl>",
+                message_id="<grupo@x>",
+            )
+        ],
+    )
+    pausas = list(session.scalars(select(SendPause)))
+    assert len(pausas) == 2
+    assert pausas[0].group_id and pausas[0].group_id == pausas[1].group_id
+    lead_pausa = next(fila for fila in pausas if fila.place_hash)
+    ajena = next(fila for fila in pausas if fila.place_hash is None)
+    levantar(
+        session,
+        lead_pausa.id,
+        "no es baja",
+        actor="owner@example.com",
+        grupo=True,
+        now=_AHORA,
+    )
+    assert lead_pausa.status == "levantada"
+    assert ajena.status == "levantada"
+    assert lead_pausa.note == "no es baja"
+    assert ajena.note == "no es baja"
+    assert lead_pausa.actor_email == "owner@example.com"
+    assert ajena.actor_email == "owner@example.com"
+    assert session.scalars(select(Suppression)).all() == []
+
+    otra = _lead(session, "contacto@estudio-sep.cl", "place-sep", "Sep")
+    otra.website_url = "https://estudio-sep.cl"
+    _saliente(session, otra, "<sale-sep@estudio.cl>")
+    apply_inbound(
+        _ctx(session),
+        [
+            InboundMail(
+                from_email="otro-sep@gmail.com",
+                body="por favor baja",
+                intent="opt_out",
+                in_reply_to="<sale-sep@estudio.cl>",
+                message_id="<sep@x>",
+            )
+        ],
+    )
+    par = [fila for fila in session.scalars(select(SendPause)) if fila.lead_id == otra.id]
+    assert len(par) == 2
+    del_lead = next(fila for fila in par if fila.place_hash)
+    del_ajena = next(fila for fila in par if fila.place_hash is None)
+    levantar(session, del_ajena.id, "esta no", actor="owner@example.com", now=_AHORA)
+    convertir(session, del_lead.id, actor="owner@example.com")
+    assert del_ajena.status == "levantada"
+    assert del_lead.status == "baja"
+    assert is_suppressed(session, otra) is True
+    dominio = session.scalar(
+        select(Suppression).where(
+            Suppression.kind == "domain",
+            Suppression.reason == "vencimiento_revision",
+        )
+    )
+    assert dominio is not None
+
+
+def test_reentrega_tras_levantar_no_abre_pausa(session: Session) -> None:
+    from core.pausa import levantar
+
+    lead = _lead(session, "contacto@estudio-re.cl", "place-re", "Re")
+    _saliente(session, lead, "<sale-re@estudio.cl>")
+    primero = InboundMail(
+        from_email="nuevo@gmail.com",
+        body="por favor baja",
+        intent="opt_out",
+        in_reply_to="<sale-re@estudio.cl>",
+        message_id="<mismo-re@x>",
+    )
+    ctx = _ctx(session)
+    apply_inbound(ctx, [primero])
+    for fila in session.scalars(select(SendPause)).all():
+        levantar(session, fila.id, "revisada", actor="owner@example.com", now=_AHORA)
+    apply_inbound(ctx, [primero])
+    assert {fila.status for fila in session.scalars(select(SendPause))} == {"levantada"}
+    entrantes = [
+        row for row in MessageRepository(session).list(lead_id=lead.id) if row.direction == "in"
+    ]
+    assert len(entrantes) == 1
+    assert entrantes[0].check_result["count"] == 2
+    apply_inbound(
+        ctx,
+        [
+            InboundMail(
+                from_email="nuevo@gmail.com",
+                body="por favor baja",
+                intent="opt_out",
+                in_reply_to="<sale-re@estudio.cl>",
+                message_id="<nuevo-re@x>",
+            )
+        ],
+    )
+    abiertas = [fila for fila in session.scalars(select(SendPause)) if fila.status == "abierta"]
+    assert len(abiertas) == 2
+
+
+def test_erase_con_pausa_abierta_es_borrar_datos(session: Session) -> None:
+    from api.errors import ApiError
+    from api.services import correct_suppression
+    from core.suppression import erase_personal_data
+
+    lead = _lead(session, "contacto@estudio-borra.cl", "place-borra-datos", "Borra Datos")
+    lead.website_url = "https://estudio-borra.cl"
+    _saliente(session, lead, "<sale-borra@estudio.cl>")
+    apply_inbound(
+        _ctx(session),
+        [
+            InboundMail(
+                from_email="nuevo@gmail.com",
+                body="por favor baja",
+                intent="opt_out",
+                in_reply_to="<sale-borra@estudio.cl>",
+                message_id="<borra@x>",
+            )
+        ],
+    )
+    erase_personal_data(session, lead)
+    assert lead.contact_email is None
+    assert session.scalars(select(SendPause).where(SendPause.status == "abierta")).all() == []
+    bajas = list(session.scalars(select(Suppression)))
+    assert bajas
+    assert {fila.reason for fila in bajas} == {"borrar_datos"}
+    assert all(fila.origen == "worker" for fila in bajas)
+    with pytest.raises(ApiError, match="solo se corrige un alta interna de la api"):
+        correct_suppression(
+            session,
+            bajas[0].id,
+            actor_email="owner@example.com",
+            evidence="no era",
+            motive="error_operador",
+        )
+
+
+def test_erase_si_falla_no_deja_la_baja(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.suppression import erase_personal_data
+
+    lead = _lead(session, "contacto@estudio-rollback.cl", "place-rollback", "Rollback")
+    _saliente(session, lead, "<sale-roll@estudio.cl>")
+    apply_inbound(
+        _ctx(session),
+        [
+            InboundMail(
+                from_email="nuevo@gmail.com",
+                body="por favor baja",
+                intent="opt_out",
+                in_reply_to="<sale-roll@estudio.cl>",
+                message_id="<roll@x>",
+            )
+        ],
+    )
+    lead_id = lead.id
+    session.commit()
+
+    def rompe(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("corta")
+
+    monkeypatch.setattr("core.pausa.borrar_crudo_de_lead", rompe)
+    with pytest.raises(RuntimeError, match="corta"):
+        erase_personal_data(session, lead)
+    session.rollback()
+    guardado = session.get(Lead, lead_id)
+    assert guardado is not None
+    assert guardado.contact_email == "contacto@estudio-rollback.cl"
+    assert session.scalars(select(SendPause).where(SendPause.status == "abierta")).all()
+    assert session.scalars(select(Suppression)).all() == []
+
+
+def test_subdominio_propio_si_y_gmail_solo_la_direccion(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.config import get_settings
+    from worker.sending import _es_propio
+
+    ajustes = get_settings()
+    monkeypatch.setattr(ajustes, "outreach_from", "Agencia <out@correo-propio.test>")
+    monkeypatch.setattr(ajustes, "outreach_imap_user", "")
+    assert _es_propio("x@sub.correo-propio.test") is True
+    assert _es_propio("out@correo-propio.test") is True
+    assert _es_propio("x@xcorreo-propio.test") is False
+    apply_inbound(
+        _ctx(session),
+        [
+            InboundMail(
+                from_email="x@sub.correo-propio.test",
+                body="por favor baja SECRETO-SUB",
+                intent="opt_out",
+                message_id="<sub@correo-propio.test>",
+            )
+        ],
+    )
+    interno = session.scalar(select(SendPause).where(SendPause.status == "cerrado_interno"))
+    assert interno is not None
+    assert interno.raw_text == ""
+    assert "SECRETO-SUB" not in (interno.excerpt or "")
+    monkeypatch.setattr(ajustes, "outreach_from", "Agencia <out@otro-dominio.test>")
+    lead = _lead(session, "persona@correo-propio.test", "place-no-nuestro", "No Nuestro")
+    apply_inbound(
+        _ctx(session),
+        [
+            InboundMail(
+                from_email="persona@correo-propio.test",
+                body="por favor baja",
+                intent="opt_out",
+            )
+        ],
+    )
+    assert is_suppressed(session, lead) is True
+    monkeypatch.setattr(ajustes, "outreach_from", "Agencia <buzon@gmail.com>")
+    assert _es_propio("buzon@gmail.com") is True
+    assert _es_propio("otro@gmail.com") is False
+    assert _es_propio("buzon@sub.gmail.com") is False
+
+
+def test_borrar_datos_no_entra_en_la_lista_blanca(session: Session) -> None:
+    from api.errors import ApiError
+    from api.services import add_suppression, correct_suppression
+
+    row_id = add_suppression(
+        session,
+        "email",
+        "blanco-borra@estudio.cl",
+        "borrar_datos",
+        via="api",
+        actor_email="svc@example.com",
+    )["id"]
+    _lead(session, "blanco-borra@estudio.cl", "place-blanco-borra", "Blanco Borra")
+    with pytest.raises(ApiError, match="el motivo no es corregible"):
+        correct_suppression(
+            session,
+            row_id,
+            actor_email="owner@example.com",
+            evidence="no era una baja",
+            motive="error_operador",
+        )
+
+
+def test_el_crudo_interno_viejo_lo_purga_l1(session: Session) -> None:
+    from datetime import timedelta
+
+    from db.models import new_id
+    from worker.retention_l1 import aplicar
+
+    vieja = SendPause(
+        id=new_id(),
+        raw_text="cuerpo que no debio quedar",
+        opened_at=_AHORA - timedelta(days=91),
+        due_at=_AHORA,
+        status="cerrado_interno",
+        note="interno",
+        excerpt="<viejo@x>",
+        count=1,
+        last_at=_AHORA,
+    )
+    session.add(vieja)
+    session.flush()
+    assert aplicar(session, _AHORA, apply=True) >= 1
+    assert vieja.raw_text == ""
+    assert vieja.status == "cerrado_interno"

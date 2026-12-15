@@ -287,6 +287,7 @@ class SendPause(Base):
     excerpt: Mapped[str | None] = mapped_column(Text)
     actor_email: Mapped[str | None] = mapped_column(String(320))
     lead_id: Mapped[str | None] = mapped_column(String(64))
+    group_id: Mapped[str | None] = mapped_column(String(64))
     count: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     last_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
 
