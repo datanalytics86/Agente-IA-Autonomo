@@ -22,6 +22,9 @@ class InboundMail(BaseModel):
     text: str
     in_reply_to: str | None = None
     uid: str = ""
+    ilegible: bool = False
+    raw_text: str = ""
+    sent_on: str = ""
 
 
 class TransactionalEmail(Protocol):

@@ -43,6 +43,7 @@ from core.states import transition as transition_lead
 from core.suppression import (
     _clave_de_lock,
     motivo_es_corregible,
+    normalizar_motivo,
     record_opt_out,
     relacion_impide_correccion,
 )
@@ -1197,11 +1198,12 @@ def add_suppression(
     if via not in _VIAS:
         raise ApiError(422, "validation_error", "vía inválida")
     pedido = (reason or "").strip()
+    pedido_norm = normalizar_motivo(pedido)
     canal_txt = (canal or "").strip().lower()
     nota_txt = (nota or "").strip()
     solicitud = _hay_solicitud_de_titular(canal_txt, nota_txt, correo_origen, solicitado_at)
     if via == "panel" or solicitud:
-        if pedido and pedido != "baja":
+        if pedido and pedido_norm != "baja":
             raise ApiError(422, "validation_error", "el alta del titular solo admite motivo baja")
         motivo = "baja"
         if canal_txt not in _CANALES:

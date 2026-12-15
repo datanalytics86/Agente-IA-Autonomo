@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import datetime, timedelta
 
 from sqlalchemy import select
+from sqlalchemy.exc import DisconnectionError, OperationalError
 from sqlalchemy.orm import Session
 
 from core.compliance import is_opt_out, looks_like_injection
@@ -281,46 +283,118 @@ def _normalize_manual(ctx: JobContext) -> None:
             patch_fields(ctx.session, message, status="manual_pending")
 
 
-def _clave_de_correo(mail: InboundMail) -> str:
+def _clave_de_correo(mail: InboundMail, lead_id: str) -> str:
     mensaje = (mail.message_id or "").strip()
-    if mensaje:
-        return mensaje[:255]
-    uid = (mail.uid or "").strip()
-    return f"uid:{uid}"[:255] if uid else ""
+    if not mensaje:
+        semilla = "|".join(
+            (
+                (mail.from_email or "").strip().lower(),
+                (mail.sent_on or "").strip(),
+                (mail.subject or "").strip(),
+                (mail.body or mail.raw or "").strip(),
+            )
+        )
+        mensaje = hashlib.sha256(semilla.encode()).hexdigest()
+    return f"{lead_id}:{mensaje}"[:255]
+
+
+def _excluir_ack(ctx: JobContext, uid: str) -> None:
+    marcar = getattr(ctx.ports.inbound, "excluir_ack", None)
+    if callable(marcar):
+        marcar(uid)
 
 
 def apply_inbound(ctx: JobContext, mails: list[InboundMail]) -> int:
     """Opt-out determinista en el mismo tick, antes de cualquier envío.
 
     Cada correo va en su savepoint: uno malo no revierte a los demás.
+    Un error de base transitorio no se marca leído. Uno definitivo abre una pausa.
     """
+    from core.pausa import vencer
+
+    vencer(ctx.session, ctx.clock.now())
     handled = 0
     for mail in mails:
         try:
             with ctx.session.begin_nested():
-                if _ya_llegó(ctx.session, mail):
-                    continue
-                if _aplicar_un_correo(ctx, mail):
+                if mail.ilegible:
+                    _pausar_correo(ctx, mail)
                     handled += 1
+                    continue
+                if _aplicar_correo(ctx, mail):
+                    handled += 1
+        except (OperationalError, DisconnectionError) as exc:
+            logger.error(
+                "inbound transitorio uid=%s error=%s",
+                (mail.uid or "")[:64],
+                type(exc).__name__,
+            )
+            _excluir_ack(ctx, mail.uid)
         except Exception as exc:
             logger.error(
                 "inbound no aplicó uid=%s error=%s",
                 (mail.uid or "")[:64],
                 type(exc).__name__,
             )
+            try:
+                with ctx.session.begin_nested():
+                    _pausar_correo(ctx, mail)
+            except (OperationalError, DisconnectionError):
+                _excluir_ack(ctx, mail.uid)
     return handled
 
 
-def _ya_llegó(session: Session, mail: InboundMail) -> bool:
-    clave = _clave_de_correo(mail)
+def _pausar_correo(ctx: JobContext, mail: InboundMail) -> None:
+    from core.pausa import abrir
+
+    crudo = (mail.raw or mail.body or "")[:4000]
+    leads = _leads_por_correo(ctx.session, mail.from_email)
+    if not leads:
+        if mail.from_email.strip():
+            abrir(ctx.session, email=mail.from_email, place_id="", raw=crudo, now=ctx.clock.now())
+        return
+    for lead in leads:
+        abrir(
+            ctx.session,
+            email=mail.from_email,
+            place_id=lead.place_id or "",
+            raw=crudo,
+            now=ctx.clock.now(),
+        )
+
+
+def _ya_llegó(session: Session, mail: InboundMail, lead: Lead, now: datetime) -> bool:
+    clave = _clave_de_correo(mail, lead.id)
     if not clave:
         return False
-    stmt = select(Message.id).where(Message.provider_message_id == clave)
-    return session.scalar(stmt) is not None
+    stmt = select(Message).where(
+        Message.lead_id == lead.id,
+        Message.provider_message_id == clave,
+    )
+    row = session.scalar(stmt)
+    if row is None:
+        return False
+    info = dict(row.check_result or {})
+    info["count"] = int(info.get("count") or 1) + 1
+    info["last_at"] = now.isoformat()
+    row.check_result = info
+    return True
 
 
-def _aplicar_un_correo(ctx: JobContext, mail: InboundMail) -> bool:
-    lead = _lead_by_email(ctx.session, mail.from_email)
+def _aplicar_correo(ctx: JobContext, mail: InboundMail) -> bool:
+    leads = _leads_por_correo(ctx.session, mail.from_email)
+    if not leads:
+        return False
+    nuevo = False
+    for lead in leads:
+        if _ya_llegó(ctx.session, mail, lead, ctx.clock.now()):
+            continue
+        _aplicar_un_correo(ctx, mail, lead)
+        nuevo = True
+    return nuevo
+
+
+def _aplicar_un_correo(ctx: JobContext, mail: InboundMail, lead: Lead) -> bool:
     if lead is None:
         return False
     injected = mail.intent == "prompt_injection" or looks_like_injection(mail.body)
@@ -337,7 +411,8 @@ def _aplicar_un_correo(ctx: JobContext, mail: InboundMail) -> bool:
             status="received",
             body_text=mail.body,
             intent=intent,
-            provider_message_id=_clave_de_correo(mail) or None,
+            provider_message_id=_clave_de_correo(mail, lead.id) or None,
+            check_result={"count": 1, "last_at": ctx.clock.now().isoformat()},
             created_at=ctx.clock.now(),
         )
     )
@@ -391,10 +466,17 @@ def _suppress(ctx: JobContext, lead: Lead, body: str) -> None:
     )
 
 
-def _lead_by_email(session: Session, email: str) -> Lead | None:
+def _leads_por_correo(session: Session, email: str) -> list[Lead]:
     target = email.strip().lower()
+    if not target:
+        return []
     stmt = select(Lead).where(Lead.contact_email == target)
-    return session.scalars(stmt).first()
+    return list(session.scalars(stmt).all())
+
+
+def _lead_by_email(session: Session, email: str) -> Lead | None:
+    encontrados = _leads_por_correo(session, email)
+    return encontrados[0] if encontrados else None
 
 
 def job_inbound(ctx: JobContext) -> int:

@@ -794,6 +794,63 @@ def test_alta_con_motivo_de_baja_no_vuelve_a_ser_corregible(client: TestClient) 
         assert fila.reason == "baja"
 
 
+def test_baja_del_panel_por_http_repite_el_id(client: TestClient) -> None:
+    from db.models import Suppression
+
+    headers = _login(client)
+    primero = client.post(
+        "/api/compliance/suppression",
+        headers=headers,
+        json=_alta("email", "queda@estudio.cl", "Baja"),
+    )
+    assert primero.status_code == 201, primero.text
+    queda_id = primero.json()["id"]
+    despues = client.post(
+        "/api/compliance/suppression",
+        headers=headers,
+        json=_alta("email", "queda@estudio.cl", "bája"),
+    )
+    assert despues.status_code == 201, despues.text
+    assert despues.json()["id"] == queda_id
+    with session_scope() as session:
+        fila = session.get(Suppression, queda_id)
+        assert fila is not None
+        assert fila.origen == "panel"
+        assert fila.reason == "baja"
+
+
+@pytest.mark.parametrize(
+    ("n", "reason"),
+    list(
+        enumerate(
+            [
+                "opt-out",
+                "opt out",
+                "opt_out",
+                "optout",
+                "unsubscribe",
+                "no contactar",
+                "no-contactar",
+                "stop",
+                "desconocido",
+                "titular pidió no contactar",
+            ]
+        )
+    ),
+)
+def test_los_diez_motivos_no_se_corrigen(client: TestClient, n: int, reason: str) -> None:
+    headers = _login(client)
+    with session_scope() as session:
+        row_id = _interna(session, f"motivo{n}@estudio.cl", reason)
+    negada = client.post(
+        f"/api/compliance/suppression/{row_id}/correction",
+        headers=headers,
+        json={"evidence": "no es un error", "motive": "revisión"},
+    )
+    assert negada.status_code == 422
+    assert negada.json()["error"]["message"] == "el motivo no es corregible"
+
+
 def test_fila_existente_sin_origen_no_se_corrige(client: TestClient) -> None:
     from db.models import Suppression
     from db.normalize import contact_hash

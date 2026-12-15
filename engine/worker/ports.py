@@ -49,6 +49,10 @@ class InboundMail:
     intent: str
     uid: str = ""
     message_id: str = ""
+    subject: str = ""
+    sent_on: str = ""
+    ilegible: bool = False
+    raw: str = ""
 
 
 @dataclass(frozen=True)

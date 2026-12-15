@@ -335,6 +335,10 @@ class SuppressionCorrectionIn(BaseModel):
     motive: str = ""
 
 
+class PauseLiftIn(BaseModel):
+    note: str = ""
+
+
 class DataRequestPatch(BaseModel):
     id: str
     status: str

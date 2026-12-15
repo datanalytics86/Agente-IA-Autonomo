@@ -214,10 +214,34 @@ class _InboundBridge:
 
         found: list[InboundMail] = []
         self._pendientes = []
+
+        def _desde(item: object) -> str:
+            crudo = getattr(item, "from_addr", None) or getattr(item, "from_email", "")
+            if not isinstance(crudo, str):
+                return ""
+            if "<" in crudo and ">" in crudo:
+                crudo = crudo.split("<", 1)[1].split(">", 1)[0]
+            return crudo.strip()
+
         for mail in self._poller.poll():  # type: ignore[attr-defined]
             uid = str(getattr(mail, "uid", "") or "")
             if uid:
                 self._pendientes.append(uid)
+            if getattr(mail, "ilegible", False):
+                found.append(
+                    InboundMail(
+                        from_email=_desde(mail),
+                        body="",
+                        intent="otro",
+                        uid=uid,
+                        message_id=str(getattr(mail, "message_id", "") or ""),
+                        subject=str(getattr(mail, "subject", "") or ""),
+                        sent_on=str(getattr(mail, "sent_on", "") or ""),
+                        ilegible=True,
+                        raw=str(getattr(mail, "raw_text", "") or ""),
+                    )
+                )
+                continue
             body = getattr(mail, "text", None)
             if not isinstance(body, str):
                 body = getattr(mail, "body", "")
@@ -244,6 +268,8 @@ class _InboundBridge:
                     intent=intent,
                     uid=uid,
                     message_id=str(getattr(mail, "message_id", "") or ""),
+                    subject=str(getattr(mail, "subject", "") or ""),
+                    sent_on=str(getattr(mail, "sent_on", "") or ""),
                 )
             )
         return found
@@ -251,6 +277,11 @@ class _InboundBridge:
     def recordar(self, mails: list[InboundMail]) -> None:
         del mails
         self._vistos = list(self._pendientes)
+
+    def excluir_ack(self, uid: str) -> None:
+        marcar = getattr(self._poller, "excluir_ack", None)
+        if callable(marcar):
+            marcar(uid)
 
     def acknowledge(self) -> None:
         marcar = getattr(self._poller, "acknowledge", None)

@@ -271,6 +271,23 @@ class SuppressionCorrection(Base):
     result: Mapped[str] = mapped_column(String(16))
 
 
+class SendPause(Base):
+    """Pausa preventiva. No es una supresión: se revisa o, vencida, pasa a baja."""
+
+    __tablename__ = "send_pauses"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    email_hash: Mapped[str | None] = mapped_column(String(64))
+    place_hash: Mapped[str | None] = mapped_column(String(64))
+    raw_text: Mapped[str] = mapped_column(Text, default="")
+    opened_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+    due_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    status: Mapped[str] = mapped_column(String(16), default="abierta")
+    note: Mapped[str | None] = mapped_column(Text)
+    count: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    last_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+
+
 class DataRequest(Base):
     __tablename__ = "data_requests"
 

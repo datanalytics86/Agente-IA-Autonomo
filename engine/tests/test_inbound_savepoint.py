@@ -1,0 +1,131 @@
+"""Un flush inválido no debe abortar el correo anterior. Solo Postgres.
+
+SQLite no trunca VARCHAR ni deja la transacción inutilizable, así que este
+archivo se salta fuera de Postgres. El job postgres-restore lo corre:
+
+    TEST_DATABASE_URL=postgresql+psycopg://USUARIO@127.0.0.1:5432/NOMBRE \\
+      python -m pytest tests/test_inbound_savepoint.py -q
+"""
+
+from __future__ import annotations
+
+import os
+import random
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.orm import Session
+
+from core.config import reset_settings
+from db.models import Lead, Message
+from db.repositories import LeadRepository, MessageRepository
+from db.session import create_all, reset_engine, session_scope
+from worker.clock import FakeClock
+from worker.defaults import build_default_ports
+from worker.ports import InboundMail, JobContext
+from worker.sending import apply_inbound
+
+_URL = os.environ.get("TEST_DATABASE_URL", "")
+pytestmark = pytest.mark.skipif(
+    not _URL.startswith("postgres"),
+    reason="el savepoint del inbound se prueba en Postgres con TEST_DATABASE_URL",
+)
+
+
+def _base_nueva() -> tuple[str, str]:
+    nombre = "inbound_" + uuid4().hex[:12]
+    admin = _URL.rsplit("/", 1)[0] + "/postgres"
+    motor = create_engine(admin, isolation_level="AUTOCOMMIT")
+    with motor.connect() as conn:
+        conn.execute(text(f'CREATE DATABASE "{nombre}"'))
+    motor.dispose()
+    return nombre, _URL.rsplit("/", 1)[0] + "/" + nombre
+
+
+def _borrar(nombre: str) -> None:
+    admin = _URL.rsplit("/", 1)[0] + "/postgres"
+    motor = create_engine(admin, isolation_level="AUTOCOMMIT")
+    with motor.connect() as conn:
+        conn.execute(text(f'DROP DATABASE IF EXISTS "{nombre}" WITH (FORCE)'))
+    motor.dispose()
+
+
+def _lead(session: Session, *, business: str, email: str, place: str) -> Lead:
+    return LeadRepository(session).add(
+        Lead(
+            source="outbound_demo",
+            business=business,
+            category="estudio",
+            city="Santiago",
+            commune="Providencia",
+            opportunity_score=10,
+            status="enviado",
+            estimated_value_clp=100_000,
+            high_value=False,
+            tone="tu",
+            contact_email=email,
+            place_id=place,
+        )
+    )
+
+
+def test_un_correo_malo_no_revierte_al_anterior(monkeypatch: pytest.MonkeyPatch) -> None:
+    nombre, url = _base_nueva()
+    monkeypatch.setenv("DATABASE_URL", url)
+    reset_settings()
+    reset_engine()
+    try:
+        create_all()
+        with session_scope() as session:
+            bueno = _lead(
+                session,
+                business="Uno Inbound",
+                email="uno-savepoint@estudio.cl",
+                place="place-uno-savepoint",
+            )
+            _lead(
+                session,
+                business="Dos Inbound",
+                email="dos-savepoint@estudio.cl",
+                place="place-dos-savepoint",
+            )
+            ctx = JobContext(
+                session=session,
+                clock=FakeClock(datetime(2026, 3, 3, 10, 0, tzinfo=UTC)),
+                rng=random.Random(1),
+                ports=build_default_ports(),
+            )
+            handled = apply_inbound(
+                ctx,
+                [
+                    InboundMail(
+                        from_email="uno-savepoint@estudio.cl",
+                        body="me interesa",
+                        intent="interesado",
+                        message_id="<uno-savepoint@estudio.cl>",
+                    ),
+                    InboundMail(
+                        from_email="dos-savepoint@estudio.cl",
+                        body="también me interesa",
+                        intent="x" * 80,
+                        message_id="<dos-savepoint@estudio.cl>",
+                    ),
+                ],
+            )
+            assert handled == 1
+            entrantes = [
+                row
+                for row in MessageRepository(session).list(lead_id=bueno.id)
+                if row.direction == "in"
+            ]
+            assert len(entrantes) == 1
+            assert entrantes[0].body_text == "me interesa"
+            assert (entrantes[0].provider_message_id or "").endswith("<uno-savepoint@estudio.cl>")
+            malos = session.scalars(select(Message).where(Message.intent.like("xxx%"))).all()
+            assert malos == []
+    finally:
+        reset_engine()
+        reset_settings()
+        _borrar(nombre)

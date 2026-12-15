@@ -63,25 +63,76 @@ class StdlibImapClient:
             return
 
 
+_CHARSETS_LATIN = {"unknown-8bit", "x-unknown", "x-mac-roman", "cp-850", "cp850"}
+
+
+def _decodificar(part: object) -> str:
+    contenido = getattr(part, "get_content", None)
+    try:
+        if not callable(contenido):
+            return ""
+        payload = contenido()
+        return payload if isinstance(payload, str) else str(payload)
+    except (LookupError, UnicodeError):
+        crudo = b""
+        decoder = getattr(part, "get_payload", None)
+        if callable(decoder):
+            sacado = decoder(decode=True)
+            if isinstance(sacado, bytes):
+                crudo = sacado
+        charset = ""
+        lector = getattr(part, "get_content_charset", None)
+        if callable(lector):
+            charset = str(lector() or "").lower().strip()
+        if charset in {"cp-850", "cp850"}:
+            try:
+                return crudo.decode("cp850")
+            except LookupError:
+                return crudo.decode("latin-1", errors="replace")
+        if charset == "x-mac-roman":
+            try:
+                return crudo.decode("mac_roman")
+            except LookupError:
+                return crudo.decode("latin-1", errors="replace")
+        if charset in _CHARSETS_LATIN or charset:
+            return crudo.decode("utf-8", errors="replace")
+        return crudo.decode("latin-1", errors="replace")
+
+
 def parse_rfc822(raw: bytes) -> InboundMail:
     message = message_from_bytes(raw, policy=email_policy.default)
     text = ""
+    fallo = False
     if message.is_multipart():
         for part in message.walk():
             if part.get_content_type() == "text/plain" and not part.get_content_disposition():
-                payload = part.get_content()
-                text = payload if isinstance(payload, str) else str(payload)
+                try:
+                    text = _decodificar(part)
+                except (LookupError, UnicodeError, ValueError):
+                    fallo = True
+                    text = ""
                 break
     else:
-        payload = message.get_content()
-        text = payload if isinstance(payload, str) else str(payload)
+        try:
+            text = _decodificar(message)
+        except (LookupError, UnicodeError, ValueError):
+            fallo = True
+            text = ""
+    limpio = text.strip()
+    ilegible = fallo or not limpio
+    crudo = ""
+    if ilegible:
+        crudo = raw.decode("latin-1", errors="replace")[:4000]
     return InboundMail(
         message_id=str(message["Message-ID"] or ""),
         from_addr=str(message["From"] or ""),
         to_addr=str(message["To"] or ""),
         subject=str(message["Subject"] or ""),
-        text=text.strip(),
+        text=limpio,
         in_reply_to=str(message["In-Reply-To"]) if message["In-Reply-To"] else None,
+        ilegible=ilegible and not limpio,
+        raw_text=crudo,
+        sent_on=str(message["Date"] or ""),
     )
 
 
@@ -97,12 +148,14 @@ class ImapPoller:
         self.connects = 0
         self.uidvalidity = ""
         self.revisar: list[str] = []
+        self.sin_ack: set[str] = set()
 
     def poll(self) -> list[InboundMail]:
         if self.settings.dry_run or self.settings.app_mode != "prod":
             return []
         self.connects += 1
         self.revisar = []
+        self.sin_ack = set()
         client = self._client_factory(self.settings)
         try:
             self.uidvalidity = str(getattr(client, "uidvalidity", "") or "")
@@ -110,10 +163,29 @@ class ImapPoller:
             for uid in client.search_unseen():
                 token = uid.decode() if isinstance(uid, bytes) else str(uid)
                 try:
-                    parsed = parse_rfc822(client.fetch(uid))
+                    crudo = client.fetch(uid)
+                except (imaplib.IMAP4.error, ProviderRequestError, OSError, ConnectionError):
+                    self.revisar = []
+                    raise
+                try:
+                    parsed = parse_rfc822(crudo)
                 except Exception as exc:
+                    if isinstance(exc, (imaplib.IMAP4.error, ProviderRequestError, OSError)):
+                        self.revisar = []
+                        raise
                     logger.error("imap no leyó uid=%s error=%s", token[:64], type(exc).__name__)
-                    self.revisar.append(token)
+                    found.append(
+                        InboundMail(
+                            message_id="",
+                            from_addr="",
+                            to_addr="",
+                            subject="",
+                            text="",
+                            uid=token,
+                            ilegible=True,
+                            raw_text=token,
+                        )
+                    )
                     continue
                 found.append(parsed.model_copy(update={"uid": token}))
             return found
@@ -127,9 +199,9 @@ class ImapPoller:
         """
         if self.settings.dry_run or self.settings.app_mode != "prod":
             return
-        pendientes = list(uids)
+        pendientes = [uid for uid in uids if uid not in self.sin_ack]
         for uid in self.revisar:
-            if uid not in pendientes:
+            if uid not in pendientes and uid not in self.sin_ack:
                 pendientes.append(uid)
         if not pendientes:
             return
@@ -142,6 +214,10 @@ class ImapPoller:
                 client.mark_seen(uid.encode())
         finally:
             client.logout()
+
+    def excluir_ack(self, uid: str) -> None:
+        if uid:
+            self.sin_ack.add(uid)
 
 
 class FakeInbound:

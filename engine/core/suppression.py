@@ -234,7 +234,11 @@ def normalize_email(value: str) -> str:
 
 
 def is_suppressed(session: Session, lead: object) -> bool:
-    """True si el lead, su correo o su estudio ya están en la lista."""
+    """True si el lead, su correo o su estudio ya están en la lista o en pausa."""
+    from core.pausa import bloquea
+
+    if bloquea(session, lead):
+        return True
     repo = SuppressionRepository(session)
     email = normalize_email(str(getattr(lead, "contact_email", None) or ""))
     if email and repo.contains("email", email):
