@@ -733,9 +733,7 @@ def test_una_pausa_mala_no_frena_el_vencimiento(
     job_pause_expiry(_ctx(session))
 
     def estados() -> tuple[str, str]:
-        stmt = select(SendPause.id, SendPause.status).where(
-            SendPause.id.in_([buena_id, mala_id])
-        )
+        stmt = select(SendPause.id, SendPause.status).where(SendPause.id.in_([buena_id, mala_id]))
         filas = dict(session.execute(stmt).all())
         return filas[buena_id], filas[mala_id]
 
