@@ -228,6 +228,7 @@ def test_downgrade_de_extracto_es_atomico_en_postgres(monkeypatch: pytest.Monkey
                     "'pidió la baja', 'owner@example.com', 'lead-1')"
                 )
             )
+            cabeza = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
         motor.dispose()
         bajada = alembic("downgrade", "e4b1c0d92a17")
         assert bajada.returncode != 0
@@ -240,7 +241,7 @@ def test_downgrade_de_extracto_es_atomico_en_postgres(monkeypatch: pytest.Monkey
             version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
         motor.dispose()
         assert fila == ("pidió la baja", "owner@example.com", "lead-1")
-        assert version == "f7c2a1e04b56"
+        assert version == cabeza
         motor = create_engine(url)
         with motor.begin() as conn:
             conn.execute(text("DELETE FROM send_pauses"))
