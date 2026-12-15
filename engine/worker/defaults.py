@@ -206,12 +206,44 @@ class _SmtpBridge:
 class _InboundBridge:
     def __init__(self, poller: object) -> None:
         self._poller = poller
+        self._pendientes: list[str] = []
+        self._vistos: list[str] = []
 
     def poll(self) -> list[InboundMail]:
         from core.compliance import is_opt_out, looks_like_injection
 
         found: list[InboundMail] = []
+        self._pendientes = []
+
+        def _desde(item: object) -> str:
+            crudo = getattr(item, "from_addr", None) or getattr(item, "from_email", "")
+            if not isinstance(crudo, str):
+                return ""
+            if "<" in crudo and ">" in crudo:
+                crudo = crudo.split("<", 1)[1].split(">", 1)[0]
+            return crudo.strip()
+
         for mail in self._poller.poll():  # type: ignore[attr-defined]
+            uid = str(getattr(mail, "uid", "") or "")
+            if uid:
+                self._pendientes.append(uid)
+            if getattr(mail, "ilegible", False):
+                found.append(
+                    InboundMail(
+                        from_email=_desde(mail),
+                        body="",
+                        intent="otro",
+                        uid=uid,
+                        message_id=str(getattr(mail, "message_id", "") or ""),
+                        subject=str(getattr(mail, "subject", "") or ""),
+                        sent_on=str(getattr(mail, "sent_on", "") or ""),
+                        ilegible=True,
+                        raw=str(getattr(mail, "raw_text", "") or ""),
+                        in_reply_to=str(getattr(mail, "in_reply_to", "") or ""),
+                        references=str(getattr(mail, "references", "") or ""),
+                    )
+                )
+                continue
             body = getattr(mail, "text", None)
             if not isinstance(body, str):
                 body = getattr(mail, "body", "")
@@ -224,6 +256,20 @@ class _InboundBridge:
             if "<" in raw_from and ">" in raw_from:
                 email = raw_from.split("<", 1)[1].split(">", 1)[0].strip()
             if "@" not in email:
+                found.append(
+                    InboundMail(
+                        from_email="",
+                        body=body,
+                        intent="otro",
+                        uid=uid,
+                        message_id=str(getattr(mail, "message_id", "") or ""),
+                        subject=str(getattr(mail, "subject", "") or ""),
+                        sent_on=str(getattr(mail, "sent_on", "") or ""),
+                        raw=str(getattr(mail, "raw_text", "") or ""),
+                        in_reply_to=str(getattr(mail, "in_reply_to", "") or ""),
+                        references=str(getattr(mail, "references", "") or ""),
+                    )
+                )
                 continue
             if is_opt_out(body):
                 intent = "opt_out"
@@ -231,8 +277,35 @@ class _InboundBridge:
                 intent = "prompt_injection"
             else:
                 continue
-            found.append(InboundMail(from_email=email.strip(), body=body, intent=intent))
+            found.append(
+                InboundMail(
+                    from_email=email.strip(),
+                    body=body,
+                    intent=intent,
+                    uid=uid,
+                    message_id=str(getattr(mail, "message_id", "") or ""),
+                    subject=str(getattr(mail, "subject", "") or ""),
+                    sent_on=str(getattr(mail, "sent_on", "") or ""),
+                    in_reply_to=str(getattr(mail, "in_reply_to", "") or ""),
+                    references=str(getattr(mail, "references", "") or ""),
+                )
+            )
         return found
+
+    def recordar(self, mails: list[InboundMail]) -> None:
+        del mails
+        self._vistos = list(self._pendientes)
+
+    def excluir_ack(self, uid: str) -> None:
+        marcar = getattr(self._poller, "excluir_ack", None)
+        if callable(marcar):
+            marcar(uid)
+
+    def acknowledge(self) -> None:
+        marcar = getattr(self._poller, "acknowledge", None)
+        if callable(marcar):
+            marcar(list(self._vistos))
+        self._vistos.clear()
 
 
 class _BookingBridge:

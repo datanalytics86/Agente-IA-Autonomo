@@ -43,6 +43,8 @@ apps/web/e2e/sites/
 apps/web/e2e/e2e.db
 apps/web/e2e/e2e.db-*
 infra/backups/
+backups/
+*.dump
 
 # Compat rutas legacy
 state/leads.json

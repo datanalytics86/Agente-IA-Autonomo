@@ -237,6 +237,10 @@ class Suppression(Base):
             "kind IN ('email', 'domain', 'phone', 'instagram', 'linkedin', 'lead')",
             name="ck_suppression_kind",
         ),
+        CheckConstraint(
+            "origen IS NULL OR origen IN ('worker', 'panel', 'api')",
+            name="ck_suppression_origen",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
@@ -247,6 +251,57 @@ class Suppression(Base):
     detail: Mapped[str | None] = mapped_column(Text)
     last_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     count: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+    corrected_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    corrected_by: Mapped[str | None] = mapped_column(String(320))
+    origen: Mapped[str | None] = mapped_column(String(16))
+
+
+class SuppressionCorrection(Base):
+    """Auditoría de solo inserción. No hay método que la edite o la borre."""
+
+    __tablename__ = "suppression_corrections"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    suppression_id: Mapped[str] = mapped_column(String(64))
+    actor_email: Mapped[str] = mapped_column(String(320))
+    at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+    motive: Mapped[str] = mapped_column(Text)
+    evidence: Mapped[str] = mapped_column(Text)
+    result: Mapped[str] = mapped_column(String(16))
+
+
+class SendPause(Base):
+    """Pausa preventiva. No es una supresión: se revisa o, vencida, pasa a baja."""
+
+    __tablename__ = "send_pauses"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    email_hash: Mapped[str | None] = mapped_column(String(64))
+    place_hash: Mapped[str | None] = mapped_column(String(64))
+    raw_text: Mapped[str] = mapped_column(Text, default="")
+    opened_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+    due_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    status: Mapped[str] = mapped_column(String(16), default="abierta")
+    note: Mapped[str | None] = mapped_column(Text)
+    excerpt: Mapped[str | None] = mapped_column(Text)
+    actor_email: Mapped[str | None] = mapped_column(String(320))
+    lead_id: Mapped[str | None] = mapped_column(String(64))
+    group_id: Mapped[str | None] = mapped_column(String(64))
+    count: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    last_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
+
+
+class PauseKey(Base):
+    """Huella de un correo ya visto. El hash no es la dirección y la fila no se borra."""
+
+    __tablename__ = "pause_keys"
+    __table_args__ = (UniqueConstraint("key_hash", name="uq_pause_keys_key_hash"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    key_hash: Mapped[str] = mapped_column(String(64))
+    pause_id: Mapped[str | None] = mapped_column(String(64))
+    group_id: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
 
 

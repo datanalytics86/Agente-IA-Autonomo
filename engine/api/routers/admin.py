@@ -22,11 +22,14 @@ from api.schemas import (
     MessageOut,
     MetricsOut,
     OrderOut,
+    PauseBajaIn,
+    PauseLiftIn,
     ProjectOut,
     RejectIn,
     ReplyIn,
     SettingsIn,
     SettingsOut,
+    SuppressionCorrectionIn,
     SuppressionIn,
     ThreadOut,
     TransitionIn,
@@ -36,6 +39,7 @@ from api.services import (
     add_suppression,
     agent_rows,
     approve_hitl,
+    correct_suppression,
     delete_suppression,
     edit_hitl,
     enqueue_action,
@@ -226,14 +230,67 @@ def suppression_list(session: Db) -> list[dict[str, Any]]:
 
 
 @router.post("/api/compliance/suppression", status_code=201)
-def suppression_add(payload: SuppressionIn, session: Db) -> dict[str, str]:
-    return add_suppression(session, payload.kind, payload.value, payload.reason)
+def suppression_add(payload: SuppressionIn, session: Db, user: AuthUser) -> dict[str, str]:
+    return add_suppression(
+        session,
+        payload.kind or "",
+        payload.value or "",
+        payload.reason,
+        via="panel",
+        actor_email=user.email,
+        canal=payload.canal,
+        nota=payload.nota,
+        correo_origen=payload.correo_origen,
+        email=payload.email,
+        place_id=payload.place_id,
+        solicitado_at=payload.solicitado_at,
+    )
+
+
+@router.post("/api/compliance/pauses/{id}/lift")
+def pause_lift(id: str, payload: PauseLiftIn, session: Db, user: AuthUser) -> dict[str, str]:
+    from api.errors import ApiError
+    from core.pausa import levantar
+
+    try:
+        fila = levantar(session, id, payload.note, actor=user.email, grupo=payload.grupo)
+    except ValueError as exc:
+        raise ApiError(422, "validation_error", str(exc)) from exc
+    return {"id": fila.id, "status": fila.status}
+
+
+@router.post("/api/compliance/pauses/{id}/baja")
+def pause_baja(id: str, payload: PauseBajaIn, session: Db, user: AuthUser) -> dict[str, str]:
+    from api.errors import ApiError
+    from core.pausa import convertir
+
+    try:
+        fila = convertir(session, id, payload.lead_id, actor=user.email)
+    except ValueError as exc:
+        raise ApiError(422, "validation_error", str(exc)) from exc
+    return {"id": fila.id, "status": fila.status}
 
 
 @router.delete("/api/compliance/suppression", status_code=204)
 def suppression_delete(session: Db, id: str) -> Response:
     delete_suppression(session, id)
     return Response(status_code=204)
+
+
+@router.post("/api/compliance/suppression/{id}/correction")
+def suppression_correct(
+    id: str,
+    payload: SuppressionCorrectionIn,
+    session: Db,
+    user: AuthUser,
+) -> dict[str, Any]:
+    return correct_suppression(
+        session,
+        id,
+        actor_email=user.email,
+        evidence=payload.evidence,
+        motive=payload.motive,
+    )
 
 
 @router.get("/api/compliance/data-requests")

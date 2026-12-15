@@ -47,6 +47,14 @@ class InboundMail:
     from_email: str
     body: str
     intent: str
+    uid: str = ""
+    message_id: str = ""
+    subject: str = ""
+    sent_on: str = ""
+    ilegible: bool = False
+    raw: str = ""
+    in_reply_to: str = ""
+    references: str = ""
 
 
 @dataclass(frozen=True)

@@ -22,14 +22,19 @@ TZ = "America/Santiago"
 
 def run_job(name: str) -> None:
     clock = SystemClock()
+    ports = build_default_ports()
     with session_scope() as session:
         ctx = JobContext(
             session=session,
             clock=clock,
             rng=random.Random(),
-            ports=build_default_ports(),
+            ports=ports,
         )
         execute(name, JOBS[name], ctx)
+    if name == "inbound_poll":
+        marcar = getattr(ports.inbound, "acknowledge", None)
+        if callable(marcar):
+            marcar()
 
 
 def build_scheduler(owner: str) -> BlockingScheduler:
@@ -90,6 +95,15 @@ def build_scheduler(owner: str) -> BlockingScheduler:
         IntervalTrigger(minutes=5, timezone=TZ),
         id="inbound_poll",
         args=["inbound_poll"],
+        coalesce=True,
+        max_instances=1,
+        misfire_grace_time=300,
+    )
+    scheduler.add_job(
+        run_job,
+        IntervalTrigger(hours=1, timezone=TZ),
+        id="pause_expiry",
+        args=["pause_expiry"],
         coalesce=True,
         max_instances=1,
         misfire_grace_time=300,

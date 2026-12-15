@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import random
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -456,6 +457,43 @@ def test_opt_out_en_el_mismo_tick(session: Session) -> None:
     ]
     assert len(follow) == 1
     assert follow[0].status == "blocked"
+
+
+def test_el_mismo_message_id_no_se_duplica(
+    session: Session, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    lead = _lead(
+        session,
+        status="enviado",
+        business="Dedupe Inbound",
+        contact_email="dedupe@estudio.cl",
+        place_id="place-dedupe",
+    )
+    ctx = _ctx(session, datetime(2026, 3, 3, 10, 0, tzinfo=TZ))
+    correo = InboundMail(
+        from_email="dedupe@estudio.cl",
+        body="me interesa",
+        intent="interesado",
+        message_id="<dedupe@estudio.cl>",
+    )
+    altas = {"n": 0}
+    real = MessageRepository.add
+
+    def espiar(self: MessageRepository, message: Message) -> Message:
+        altas["n"] += 1
+        return real(self, message)
+
+    monkeypatch.setattr(MessageRepository, "add", espiar)
+    caplog.set_level(logging.ERROR, logger="worker")
+    assert apply_inbound(ctx, [correo]) == 1
+    assert altas["n"] == 1
+    assert apply_inbound(ctx, [correo]) == 0
+    assert altas["n"] == 1
+    assert "inbound no aplicó" not in caplog.text
+    entrantes = [
+        row for row in MessageRepository(session).list(lead_id=lead.id) if row.direction == "in"
+    ]
+    assert len(entrantes) == 1
 
 
 def test_warmup_sube_cinco_los_lunes(session: Session) -> None:

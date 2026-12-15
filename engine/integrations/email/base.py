@@ -21,6 +21,11 @@ class InboundMail(BaseModel):
     subject: str
     text: str
     in_reply_to: str | None = None
+    references: str = ""
+    uid: str = ""
+    ilegible: bool = False
+    raw_text: str = ""
+    sent_on: str = ""
 
 
 class TransactionalEmail(Protocol):
