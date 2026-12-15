@@ -285,18 +285,8 @@ def _normalize_manual(ctx: JobContext) -> None:
 
 
 def _clave_de_correo(mail: InboundMail, lead_id: str) -> str:
-    mensaje = (mail.message_id or "").strip()
-    if not mensaje:
-        semilla = "|".join(
-            (
-                (mail.from_email or "").strip().lower(),
-                (mail.sent_on or "").strip(),
-                (mail.subject or "").strip(),
-                (mail.body or mail.raw or "").strip(),
-            )
-        )
-        mensaje = hashlib.sha256(semilla.encode()).hexdigest()
-    return f"{lead_id}:{mensaje}"[:255]
+    """La misma huella que pause_keys: remitente y lead, no el Message-ID solo."""
+    return _huella(mail, lead_id)
 
 
 def _excluir_ack(ctx: JobContext, uid: str) -> None:

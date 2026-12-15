@@ -123,7 +123,17 @@ def test_un_correo_malo_no_revierte_al_anterior(monkeypatch: pytest.MonkeyPatch)
             ]
             assert len(entrantes) == 1
             assert entrantes[0].body_text == "me interesa"
-            assert (entrantes[0].provider_message_id or "").endswith("<uno-savepoint@estudio.cl>")
+            from worker.sending import _huella
+
+            assert entrantes[0].provider_message_id == _huella(
+                InboundMail(
+                    from_email="uno-savepoint@estudio.cl",
+                    body="me interesa",
+                    intent="interesado",
+                    message_id="<uno-savepoint@estudio.cl>",
+                ),
+                bueno.id,
+            )
             malos = session.scalars(select(Message).where(Message.intent.like("xxx%"))).all()
             assert malos == []
     finally:
@@ -339,11 +349,11 @@ def test_dos_conexiones_dejan_una_pausa(monkeypatch: pytest.MonkeyPatch) -> None
         def correr() -> None:
             barrera.wait(timeout=10)
             correo = InboundMail(
-                from_email="dos-sesiones@gmail.com",
+                from_email="carrera@gmail.com",
                 body="por favor baja",
                 intent="opt_out",
-                in_reply_to="<no-dos-sesiones@x>",
-                message_id="<dos-sesiones@x>",
+                in_reply_to="<no-carrera-real@x>",
+                message_id="<carrera-real@x>",
                 uid="b38",
             )
             try:

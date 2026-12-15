@@ -1737,32 +1737,36 @@ def test_respaldo_marca_el_segundo_id(session: Session, monkeypatch: pytest.Monk
     assert session.scalars(select(SendPause).where(SendPause.status == "abierta")).all() == []
 
 
-def test_carrera_al_insertar_la_clave_es_repetido(
-    session: Session, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    excluidos: list[str] = []
-
-    class _Puerto:
-        def excluir_ack(self, uid: str) -> None:
-            excluidos.append(uid)
-
+def test_la_baja_del_propio_no_la_tapa_un_message_id_ajeno(session: Session) -> None:
+    bea = _lead(session, "bea@estudio-bea-f1.cl", "place-bea-f1", "Bea F1")
+    _saliente(session, bea, "<sale-bea-f1@estudio.cl>")
     ctx = _ctx(session)
-    ctx.ports.inbound = _Puerto()  # type: ignore[assignment]
-    correo = InboundMail(
-        from_email="carrera-clave@gmail.com",
-        body="por favor baja",
-        intent="opt_out",
-        in_reply_to="<no-carrera@x>",
-        message_id="<carrera-clave@x>",
-        uid="n12",
+    apply_inbound(
+        ctx,
+        [
+            InboundMail(
+                from_email="x@otra.cl",
+                body="por favor baja",
+                intent="opt_out",
+                in_reply_to="<sale-bea-f1@estudio.cl>",
+                message_id="<1@localhost>",
+            )
+        ],
     )
-    apply_inbound(ctx, [correo])
-    monkeypatch.setattr("worker.sending._clave_vista", lambda *_args, **_kwargs: None)
-    apply_inbound(ctx, [correo])
-    assert excluidos == []
-    assert len(session.scalars(select(SendPause)).all()) == 1
-    assert len(session.scalars(select(PauseKey)).all()) == 1
-    assert session.scalar(select(PauseKey)) is not None
+    assert is_suppressed(session, bea) is True
+    assert session.scalars(select(Suppression)).all() == []
+    apply_inbound(
+        ctx,
+        [
+            InboundMail(
+                from_email="bea@estudio-bea-f1.cl",
+                body="por favor baja",
+                intent="opt_out",
+                message_id="<1@localhost>",
+            )
+        ],
+    )
+    assert _baja(session, "email", "bea@estudio-bea-f1.cl") is not None
 
 
 def test_reentrega_con_remitente_en_mayusculas(session: Session) -> None:
@@ -1771,11 +1775,11 @@ def test_reentrega_con_remitente_en_mayusculas(session: Session) -> None:
         ctx,
         [
             InboundMail(
-                from_email="Suelto@Gmail.com",
+                from_email="  X@Otra.CL  ",
                 body="por favor baja",
                 intent="opt_out",
                 in_reply_to="<no-mayus@x>",
-                message_id="<Mayus@X>",
+                message_id="<mayus@x>",
             )
         ],
     )
@@ -1786,7 +1790,7 @@ def test_reentrega_con_remitente_en_mayusculas(session: Session) -> None:
         ctx,
         [
             InboundMail(
-                from_email="suelto@gmail.com",
+                from_email="x@otra.cl",
                 body="por favor baja",
                 intent="opt_out",
                 in_reply_to="<no-mayus@x>",
