@@ -53,6 +53,8 @@ class InboundMail:
     sent_on: str = ""
     ilegible: bool = False
     raw: str = ""
+    in_reply_to: str = ""
+    references: str = ""
 
 
 @dataclass(frozen=True)

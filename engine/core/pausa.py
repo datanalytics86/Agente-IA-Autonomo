@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from db.models import SendPause, Suppression, new_id, utcnow
+from db.models import SendPause, new_id, utcnow
 from db.normalize import contact_hash
 
 _TZ = ZoneInfo("America/Santiago")
@@ -40,6 +40,11 @@ def bloquea(session: Session, lead: object) -> bool:
     return session.scalar(stmt) is not None
 
 
+def sanear(texto: str | None) -> str:
+    """Postgres rechaza NUL dentro de un texto."""
+    return (texto or "").replace("\x00", "")
+
+
 def abrir(
     session: Session,
     *,
@@ -47,17 +52,20 @@ def abrir(
     place_id: str,
     raw: str,
     now: datetime | None = None,
+    lead_id: str | None = None,
 ) -> SendPause:
     """Guarda el crudo para revisión. Un duplicado suma y no pisa el texto."""
     momento = now or utcnow()
     email_hash = contact_hash("email", email) if email.strip() else None
     place_hash = contact_hash("lead", place_id) if place_id.strip() else None
-    stmt = select(SendPause).where(SendPause.status == "abierta")
-    if email_hash:
-        stmt = stmt.where(SendPause.email_hash == email_hash)
-    if place_hash:
-        stmt = stmt.where(SendPause.place_hash == place_hash)
-    previa = session.scalar(stmt.limit(1))
+    previa = None
+    if email_hash or place_hash:
+        stmt = select(SendPause).where(SendPause.status == "abierta")
+        if email_hash:
+            stmt = stmt.where(SendPause.email_hash == email_hash)
+        if place_hash:
+            stmt = stmt.where(SendPause.place_hash == place_hash)
+        previa = session.scalar(stmt.limit(1))
     if previa is not None:
         previa.count = int(previa.count or 1) + 1
         previa.last_at = momento
@@ -66,7 +74,8 @@ def abrir(
         id=new_id(),
         email_hash=email_hash,
         place_hash=place_hash,
-        raw_text=(raw or "")[:4000],
+        raw_text=sanear(raw)[:4000],
+        lead_id=lead_id,
         opened_at=momento,
         due_at=sumar_habiles(momento, 2),
         status="abierta",
@@ -79,67 +88,104 @@ def abrir(
 
 
 def vencer(session: Session, now: datetime) -> int:
-    """Una pausa vencida pasa a supresión de worker. No borra la pausa."""
+    """Una pausa con lead vencida pasa a la misma baja que un opt-out. No borra la fila."""
     stmt = select(SendPause).where(SendPause.status == "abierta", SendPause.due_at <= now)
     hechas = 0
     for fila in session.scalars(stmt).all():
-        _a_baja(session, fila)
+        if not fila.lead_id:
+            continue
+        _a_baja(session, fila, fila.lead_id)
         hechas += 1
     return hechas
 
 
-def levantar(session: Session, row_id: str, note: str) -> SendPause:
+def levantar(
+    session: Session,
+    row_id: str,
+    note: str,
+    *,
+    actor: str,
+    now: datetime | None = None,
+) -> SendPause:
     texto = (note or "").strip()
     if not texto:
         raise ValueError("la nota es obligatoria")
     fila = session.get(SendPause, row_id)
     if fila is None or fila.status != "abierta":
         raise ValueError("la pausa no está abierta")
+    momento = now or utcnow()
+    if fila.due_at <= momento:
+        raise ValueError("la pausa está vencida")
     fila.status = "levantada"
     fila.note = texto
-    fila.last_at = utcnow()
+    fila.actor_email = actor
+    fila.raw_text = ""
+    fila.last_at = momento
     session.flush()
     return fila
 
 
-def convertir(session: Session, row_id: str) -> SendPause:
+def convertir(session: Session, row_id: str, lead_id: str | None = None) -> SendPause:
     fila = session.get(SendPause, row_id)
     if fila is None or fila.status != "abierta":
         raise ValueError("la pausa no está abierta")
-    _a_baja(session, fila)
+    elegido = (lead_id or fila.lead_id or "").strip()
+    if not elegido:
+        raise ValueError("falta el lead")
+    _a_baja(session, fila, elegido)
     return fila
 
 
-def _a_baja(session: Session, fila: SendPause) -> None:
-    if fila.email_hash:
-        _cerrar(session, "email", fila.email_hash)
-    if fila.place_hash:
-        _cerrar(session, "lead", fila.place_hash)
-    fila.status = "baja"
-    fila.last_at = utcnow()
+def purgar_crudo(session: Session, now: datetime, *, dias: int = 90) -> int:
+    """Vacía raw_text pasado el plazo. La fila queda."""
+    corte = now - timedelta(days=dias)
+    n = 0
+    for fila in session.scalars(select(SendPause).where(SendPause.raw_text != "")).all():
+        if fila.opened_at >= corte:
+            continue
+        n += 1
+        fila.raw_text = ""
+    if n:
+        session.flush()
+    return n
+
+
+def borrar_crudo_de_lead(session: Session, lead: object) -> None:
+    correo = str(getattr(lead, "contact_email", None) or "").strip()
+    lugar = str(getattr(lead, "place_id", None) or "").strip()
+    lead_id = str(getattr(lead, "id", None) or "").strip()
+    claves = []
+    if correo:
+        claves.append(SendPause.email_hash == contact_hash("email", correo))
+    if lugar:
+        claves.append(SendPause.place_hash == contact_hash("lead", lugar))
+    if lead_id:
+        claves.append(SendPause.lead_id == lead_id)
+    if not claves:
+        return
+    for fila in session.scalars(select(SendPause).where(or_(*claves))).all():
+        fila.raw_text = ""
     session.flush()
 
 
-def _cerrar(session: Session, kind: str, value_hash: str) -> None:
-    stmt = select(Suppression).where(
-        Suppression.kind == kind,
-        Suppression.value_hash == value_hash,
+def _a_baja(session: Session, fila: SendPause, lead_id: str) -> None:
+    from core.suppression import clean_opt_out_text, record_opt_out
+    from db.models import Lead
+
+    lead = session.get(Lead, lead_id)
+    if lead is None:
+        raise ValueError("el lead no existe")
+    texto = sanear(fila.raw_text)
+    record_opt_out(
+        session,
+        lead,
+        channel="revision",
+        reason="vencimiento_revision",
+        text=texto,
     )
-    row = session.scalar(stmt)
-    if row is None:
-        session.add(
-            Suppression(
-                kind=kind,
-                value_hash=value_hash,
-                reason="baja",
-                source="revision",
-                origen="worker",
-                count=1,
-            )
-        )
-        return
-    row.origen = "worker"
-    row.reason = "baja"
-    row.corrected_at = None
-    row.corrected_by = None
-    row.source = "revision"
+    fila.lead_id = lead.id
+    fila.excerpt = clean_opt_out_text(texto) or ""
+    fila.raw_text = ""
+    fila.status = "baja"
+    fila.last_at = utcnow()
+    session.flush()

@@ -129,3 +129,63 @@ def test_un_correo_malo_no_revierte_al_anterior(monkeypatch: pytest.MonkeyPatch)
         reset_engine()
         reset_settings()
         _borrar(nombre)
+
+
+def test_un_nulo_no_revierte_el_lote(monkeypatch: pytest.MonkeyPatch) -> None:
+    nombre, url = _base_nueva()
+    monkeypatch.setenv("DATABASE_URL", url)
+    reset_settings()
+    reset_engine()
+    try:
+        create_all()
+        with session_scope() as session:
+            bueno = _lead(
+                session,
+                business="Uno Nulo",
+                email="uno-nulo@estudio.cl",
+                place="place-uno-nulo",
+            )
+            _lead(
+                session,
+                business="Dos Nulo",
+                email="dos-nulo@estudio.cl",
+                place="place-dos-nulo",
+            )
+            ctx = JobContext(
+                session=session,
+                clock=FakeClock(datetime(2026, 3, 3, 10, 0, tzinfo=UTC)),
+                rng=random.Random(1),
+                ports=build_default_ports(),
+            )
+            apply_inbound(
+                ctx,
+                [
+                    InboundMail(
+                        from_email="uno-nulo@estudio.cl",
+                        body="me interesa",
+                        intent="interesado",
+                        message_id="<uno-nulo@estudio.cl>",
+                    ),
+                    InboundMail(
+                        from_email="dos-nulo@estudio.cl",
+                        body="por favor baja\x00",
+                        intent="opt_out",
+                        message_id="<dos-nulo@estudio.cl>",
+                    ),
+                ],
+            )
+            primero = [
+                row
+                for row in MessageRepository(session).list(lead_id=bueno.id)
+                if row.direction == "in"
+            ]
+            assert len(primero) == 1
+            segundo = session.scalars(
+                select(Message).where(Message.body_text.contains("baja"))
+            ).all()
+            assert segundo
+            assert "\x00" not in (segundo[0].body_text or "")
+    finally:
+        reset_engine()
+        reset_settings()
+        _borrar(nombre)

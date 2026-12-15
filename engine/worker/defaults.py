@@ -239,6 +239,8 @@ class _InboundBridge:
                         sent_on=str(getattr(mail, "sent_on", "") or ""),
                         ilegible=True,
                         raw=str(getattr(mail, "raw_text", "") or ""),
+                        in_reply_to=str(getattr(mail, "in_reply_to", "") or ""),
+                        references=str(getattr(mail, "references", "") or ""),
                     )
                 )
                 continue
@@ -270,6 +272,8 @@ class _InboundBridge:
                     message_id=str(getattr(mail, "message_id", "") or ""),
                     subject=str(getattr(mail, "subject", "") or ""),
                     sent_on=str(getattr(mail, "sent_on", "") or ""),
+                    in_reply_to=str(getattr(mail, "in_reply_to", "") or ""),
+                    references=str(getattr(mail, "references", "") or ""),
                 )
             )
         return found

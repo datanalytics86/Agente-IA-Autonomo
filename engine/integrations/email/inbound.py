@@ -130,6 +130,7 @@ def parse_rfc822(raw: bytes) -> InboundMail:
         subject=str(message["Subject"] or ""),
         text=limpio,
         in_reply_to=str(message["In-Reply-To"]) if message["In-Reply-To"] else None,
+        references=str(message["References"] or ""),
         ilegible=ilegible and not limpio,
         raw_text=crudo,
         sent_on=str(message["Date"] or ""),

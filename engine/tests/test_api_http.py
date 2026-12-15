@@ -1927,3 +1927,107 @@ def test_flujo_publico_diagnostico_hasta_sitio(
     assert any(
         page.parent.name != "_previews" and page.parent.parent.name != "_previews" for page in pages
     )
+
+
+def test_pausa_http_exige_sesion_csrf_nota_y_plazo(client: TestClient) -> None:
+    from datetime import UTC, datetime
+
+    from core.pausa import abrir
+    from db.models import SendPause
+
+    headers = _login(client)
+    with session_scope() as session:
+        lead = _lead(
+            session,
+            business="Pausa HTTP",
+            contact_email="pausa-http@estudio.cl",
+            place_id="place-pausa-http",
+            status="enviado",
+        )
+        fila = abrir(
+            session,
+            email="pausa-http@estudio.cl",
+            place_id="place-pausa-http",
+            raw="texto crudo",
+            now=datetime(2026, 3, 2, 12, 0, tzinfo=UTC),
+            lead_id=lead.id,
+        )
+        pausa_id = fila.id
+        lead_id = lead.id
+    anon = TestClient(client.app)
+    alta = anon.post(f"/api/compliance/pauses/{pausa_id}/lift", json={"note": "ok"})
+    assert alta.status_code == 401
+    baja_anon = anon.post(f"/api/compliance/pauses/{pausa_id}/baja", json={})
+    assert baja_anon.status_code == 401
+    sin_csrf = {"X-CSRF-Token": "no-coincide"}
+    assert (
+        client.post(
+            f"/api/compliance/pauses/{pausa_id}/lift",
+            headers=sin_csrf,
+            json={"note": "ok"},
+        ).status_code
+        == 403
+    )
+    baja_csrf = client.post(
+        f"/api/compliance/pauses/{pausa_id}/baja",
+        headers=sin_csrf,
+        json={},
+    )
+    assert baja_csrf.status_code == 403
+    vacia = client.post(
+        f"/api/compliance/pauses/{pausa_id}/lift",
+        headers=headers,
+        json={"note": "  "},
+    )
+    assert vacia.status_code == 422
+    assert vacia.json()["error"]["message"] == "la nota es obligatoria"
+    with session_scope() as session:
+        vigente = abrir(
+            session,
+            email="pausa-levanta@estudio.cl",
+            place_id="place-pausa-levanta",
+            raw="se va el crudo",
+            now=datetime.now(UTC),
+            lead_id=_lead(
+                session,
+                business="Pausa Levanta",
+                contact_email="pausa-levanta@estudio.cl",
+                place_id="place-pausa-levanta",
+                status="enviado",
+            ).id,
+        )
+        vigente_id = vigente.id
+    levantada = client.post(
+        f"/api/compliance/pauses/{vigente_id}/lift",
+        headers=headers,
+        json={"note": "no es baja"},
+    )
+    assert levantada.status_code == 200, levantada.text
+    with session_scope() as session:
+        guardada = session.get(SendPause, vigente_id)
+        assert guardada is not None
+        assert guardada.status == "levantada"
+        assert guardada.actor_email == _EMAIL
+        assert guardada.raw_text == ""
+    with session_scope() as session:
+        guardada = session.get(SendPause, pausa_id)
+        assert guardada is not None
+        guardada.due_at = datetime(2020, 1, 1, tzinfo=UTC)
+    vencida = client.post(
+        f"/api/compliance/pauses/{pausa_id}/lift",
+        headers=headers,
+        json={"note": "tarde"},
+    )
+    assert vencida.status_code == 422
+    assert vencida.json()["error"]["message"] == "la pausa está vencida"
+    hecha = client.post(
+        f"/api/compliance/pauses/{pausa_id}/baja",
+        headers=headers,
+        json={"lead_id": lead_id},
+    )
+    assert hecha.status_code == 200, hecha.text
+    with session_scope() as session:
+        guardada = session.get(SendPause, pausa_id)
+        assert guardada is not None
+        assert guardada.status == "baja"
+        assert guardada.raw_text == ""

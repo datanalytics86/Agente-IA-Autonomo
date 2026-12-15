@@ -339,6 +339,10 @@ class PauseLiftIn(BaseModel):
     note: str = ""
 
 
+class PauseBajaIn(BaseModel):
+    lead_id: str | None = None
+
+
 class DataRequestPatch(BaseModel):
     id: str
     status: str

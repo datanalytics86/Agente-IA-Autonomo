@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from db.models import Lead, Message
+from db.models import Lead, Message, SendPause
 from db.session import session_scope
 from worker.persist import patch_fields
 
@@ -59,6 +59,12 @@ def aplicar(session: Session, now: datetime, *, apply: bool = False) -> int:
                 continue
             message.body_text = ""
             message.body_html = None
+    for pausa in session.scalars(select(SendPause).where(SendPause.raw_text != "")).all():
+        if pausa.opened_at >= corte:
+            continue
+        cambios += 1
+        if apply:
+            pausa.raw_text = ""
     if cambios and apply:
         session.flush()
     return cambios

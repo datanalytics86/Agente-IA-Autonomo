@@ -698,6 +698,9 @@ def erase_personal_data(session: Session, lead: Lead) -> None:
         )
         if row is not None:
             row.detail = None
+    from core.pausa import borrar_crudo_de_lead
+
+    borrar_crudo_de_lead(session, lead)
     for message in session.scalars(select(Message).where(Message.lead_id == lead.id)):
         message.body_text = ""
         message.body_html = None

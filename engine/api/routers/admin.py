@@ -22,6 +22,7 @@ from api.schemas import (
     MessageOut,
     MetricsOut,
     OrderOut,
+    PauseBajaIn,
     PauseLiftIn,
     ProjectOut,
     RejectIn,
@@ -247,24 +248,24 @@ def suppression_add(payload: SuppressionIn, session: Db, user: AuthUser) -> dict
 
 
 @router.post("/api/compliance/pauses/{id}/lift")
-def pause_lift(id: str, payload: PauseLiftIn, session: Db) -> dict[str, str]:
+def pause_lift(id: str, payload: PauseLiftIn, session: Db, user: AuthUser) -> dict[str, str]:
     from api.errors import ApiError
     from core.pausa import levantar
 
     try:
-        fila = levantar(session, id, payload.note)
+        fila = levantar(session, id, payload.note, actor=user.email)
     except ValueError as exc:
         raise ApiError(422, "validation_error", str(exc)) from exc
     return {"id": fila.id, "status": fila.status}
 
 
 @router.post("/api/compliance/pauses/{id}/baja")
-def pause_baja(id: str, session: Db) -> dict[str, str]:
+def pause_baja(id: str, payload: PauseBajaIn, session: Db) -> dict[str, str]:
     from api.errors import ApiError
     from core.pausa import convertir
 
     try:
-        fila = convertir(session, id)
+        fila = convertir(session, id, payload.lead_id)
     except ValueError as exc:
         raise ApiError(422, "validation_error", str(exc)) from exc
     return {"id": fila.id, "status": fila.status}

@@ -319,7 +319,7 @@ jobs:
               conn.execute("DROP DATABASE IF EXISTS carrera")
               conn.execute("CREATE DATABASE carrera")
           PY
-          python -m pytest tests/test_suppression_carrera.py tests/test_suppression_trigger.py tests/test_inbound_savepoint.py -q
+          python -m pytest tests/test_suppression_carrera.py tests/test_suppression_trigger.py tests/test_inbound_savepoint.py tests/test_pausa.py -q
 
       - name: Restore con el cliente de Postgres 16
         run: |
